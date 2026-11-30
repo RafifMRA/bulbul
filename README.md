@@ -10,7 +10,8 @@ Bulbul is a voice-first AI second brain for ITB students who juggle classes, par
 - **Memory.** Tell Bulbul a fact about yourself ("I work as a barista near Dago") and it saves it. Ask later, even after a restart, and it looks the fact up.
 - **Tasks.** Bulbul keeps a to-do list with optional deadlines. You add tasks, ask what's left, and say when you finish one.
 - **Session journal.** When you quit, Bulbul writes a one- or two-sentence summary of the session to a dated journal file.
-- **Voice.** `--listen` records push-to-talk audio and transcribes it, and the screen shows `You (heard): ...` before Bulbul answers. `--speak` reads every reply aloud.
+- **Voice.** `--listen` records push-to-talk audio and transcribes it, and the screen shows `You (heard): ...` before Bulbul answers. `--speak` reads every reply aloud with a Gemini voice. If every Gemini voice model fails (busy or out of quota), Bulbul switches to an offline Windows voice through pyttsx3 for five minutes, so it keeps talking without network or quota.
+- **Model fallback that keeps the conversation.** When a chat model fails, Bulbul moves to the next one and hands it the conversation so far. If the failed attempt had already created an event or saved a task, Bulbul tells the next model, which confirms the action and doesn't repeat it.
 - **Proactive heads-up.** `--nudge` checks the next 24 hours and gives one short heads-up about the most important item.
 - **Desktop UI.** `bulbul_ui.py` opens a full-screen window with an animated sphere that shows when Bulbul listens, thinks and speaks.
 - **Visible tool calls.** Every calendar action prints a `[tool] ...` line, so you can see Bulbul call the real API.
@@ -24,7 +25,7 @@ Windows 10/11 with PowerShell and Python 3.12. `--listen` needs a microphone and
 1. Create a venv and install the dependencies:
    ```powershell
    py -3.12 -m venv .venv
-   .\.venv\Scripts\python.exe -m pip install google-genai google-api-python-client google-auth-oauthlib sounddevice numpy
+   .\.venv\Scripts\python.exe -m pip install google-genai google-api-python-client google-auth-oauthlib sounddevice numpy pyttsx3
    ```
 2. Get a Gemini API key from Google AI Studio (the free tier works) and set it as the user environment variable `GEMINI_API_KEY`.
 3. In Google Cloud, enable the Google Calendar API, create an OAuth client of type **Desktop app**, save it as `credentials.json` in this folder, and add your Google account as a test user.
@@ -63,13 +64,13 @@ Bulbul keeps memory on your laptop as plain Markdown in the `memory` folder, whi
 
 You can open, edit or delete these files yourself. Delete the folder to make Bulbul forget everything.
 
-Optional environment variables: `BULBUL_MODEL` sets the chat model (default `gemini-3.8-flash`), `BULBUL_TTS_MODEL` the speech model (default `gemini-3.8-flash-tts`), and `BULBUL_VOICE` the voice (default `Charon`).
+Optional environment variables: `BULBUL_MODEL` sets the chat model (default `gemini-3.8-flash`), `BULBUL_TTS_MODEL` the speech model (default `gemini-3.8-flash-tts`), `BULBUL_VOICE` the Gemini voice (default `Charon`), and `BULBUL_OFFLINE_VOICE` part of the offline voice's name (default `David`).
 
 ## What is real and what is simulated
 
 Real:
 - Calendar answers come from live Google Calendar API calls, and events Bulbul creates show up in Google Calendar.
-- The Gemini API handles chat, tool calling, transcription and speech.
+- The Gemini API handles chat, tool calling, transcription and speech. The offline fallback voice is the Windows speech engine.
 
 Simulated:
 - **The laptop stands in for the sphere.** This prototype has no ESP32-S3 hardware.

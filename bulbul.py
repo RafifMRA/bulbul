@@ -10,6 +10,8 @@ import io
 import json
 import os
 import re
+import tempfile
+import time
 import wave
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -32,6 +34,8 @@ CHAT_MODELS = [os.environ.get("BULBUL_MODEL", "gemini-3.8-flash"), "gemini-3.6-f
 TTS_MODELS = [os.environ.get("BULBUL_TTS_MODEL", "gemini-3.8-flash-tts"), "gemini-3.8-flash-lite-tts",
               "gemini-3.1-flash-tts-preview"]
 VOICE = os.environ.get("BULBUL_VOICE", "Charon")
+OFFLINE_VOICE = os.environ.get("BULBUL_OFFLINE_VOICE", "David")  # Windows SAPI voice via pyttsx3, last fallback
+GEMINI_TTS_PAUSE = 300  # seconds on the offline voice after every Gemini TTS model failed
 MIC_RATE = 16000
 # Speech check before transcribing: at least MIN_SPEECH_SECONDS of 30 ms frames louder than SPEECH_FRAME_RMS.
 # Lenient on purpose (rejecting real speech on camera is worse than transcribing noise): it passed a test
@@ -104,7 +108,12 @@ def fmt(dt: datetime) -> str:
     return dt.isoformat(timespec="minutes")
 
 
+TOOL_LOG: list[str] = []  # every tool call this session, so a failed turn's actions are known
+WRITE_TOOLS = {"create_event", "remember", "add_task", "complete_task"}
+
+
 def log(name: str, detail: str) -> None:
+    TOOL_LOG.append(f"{name} {detail}")
     print(f"  [tool] {name} {detail}")
 
 
@@ -402,17 +411,26 @@ class Bulbul:
         return self.client.chats.create(model=model, config=config, history=history)
 
     def ask(self, text: str) -> str:
-        """Send one turn; on failure rotate to the next model, trying each model at most once."""
+        """Send one turn; on failure rotate to the next model, trying each model at most once.
+
+        The new model gets the conversation so far. A failed turn is not in that history, so if it already
+        ran a write tool (e.g. created an event), the retry says so and the next model won't repeat it.
+        """
         message = f"{now_line()}\n{text}"
         for attempt in range(len(CHAT_MODELS)):
+            start = len(TOOL_LOG)
             try:
                 return (self.chat.send_message(message).text or "").strip()
             except Exception as err:
                 if attempt == len(CHAT_MODELS) - 1:
                     raise
+                done = [entry for entry in TOOL_LOG[start:] if entry.split()[0] in WRITE_TOOLS]
+                if done:
+                    message += ("\n(Note: before the connection failed you already did this for my request, "
+                                "so do not do it again, just confirm it: " + "; ".join(done) + ")")
                 print(f"(model {CHAT_MODELS[self.model_idx]} failed, switching: {str(err)[:150]})")
                 self.model_idx = (self.model_idx + 1) % len(CHAT_MODELS)
-                self.chat = self._new_chat(history=self.chat.get_history())
+                self.chat = self._new_chat(history=self.chat.get_history(curated=True))
 
 
 MODEL_IN_USE = {}  # label -> model, so we print only when it changes
@@ -446,12 +464,49 @@ def synthesize(tts_client: genai.Client, text: str) -> bytes:
     return base64.b64decode(data) if isinstance(data, str) else data
 
 
+def synthesize_offline(text: str) -> bytes:
+    """Offline TTS with pyttsx3 (Windows SAPI voice); returns WAV bytes. Works with no network or quota."""
+    import comtypes
+    import pyttsx3
+    comtypes.CoInitialize()  # SAPI is a COM object; the UI calls this from a worker thread
+    fd, path = tempfile.mkstemp(suffix=".wav")
+    os.close(fd)
+    try:
+        engine = pyttsx3.init()
+        voice = next((v for v in engine.getProperty("voices") if OFFLINE_VOICE.lower() in v.name.lower()), None)
+        if voice:
+            engine.setProperty("voice", voice.id)
+        engine.setProperty("rate", 175)
+        engine.save_to_file(text, path)
+        engine.runAndWait()
+        return Path(path).read_bytes()
+    finally:
+        os.remove(path)
+
+
+gemini_tts_paused_until = 0.0
+
+
 def speak(tts_client: genai.Client, text: str) -> None:
-    """Say text aloud. Errors are printed; the text reply is already on screen."""
+    """Say text aloud: Gemini TTS models in order, then the offline voice. Errors are printed, never raised."""
+    global gemini_tts_paused_until
     if not text:
         return
+    wav = None
+    if time.time() >= gemini_tts_paused_until:
+        try:
+            wav = synthesize(tts_client, text)
+        except Exception as err:
+            gemini_tts_paused_until = time.time() + GEMINI_TTS_PAUSE
+            print(f"(Gemini voice unavailable, offline voice for the next {GEMINI_TTS_PAUSE // 60} min: "
+                  f"{str(err)[:120]})")
     try:
-        with wave.open(io.BytesIO(synthesize(tts_client, text))) as w:
+        if wav is None:
+            wav = synthesize_offline(text)
+            if MODEL_IN_USE.get("tts") != "offline":
+                MODEL_IN_USE["tts"] = "offline"
+                print(f"(tts model: offline pyttsx3, voice {OFFLINE_VOICE})")
+        with wave.open(io.BytesIO(wav)) as w:
             pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).reshape(-1, w.getnchannels())
             rate = w.getframerate()
         sd.play(pcm, rate)
