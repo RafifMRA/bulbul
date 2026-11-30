@@ -11,6 +11,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 import time
 import wave
 from datetime import datetime, timedelta, timezone
@@ -43,6 +44,8 @@ MIC_RATE = 16000
 SPEECH_FRAME_RMS = 300
 MIN_SPEECH_SECONDS = 0.3
 MEMORY_DIR = Path(__file__).resolve().parent / "memory"  # local-first, plain Markdown, git-ignored
+NUDGE_EVERY = int(os.environ.get("BULBUL_NUDGE_EVERY", "60"))  # seconds between automatic checks
+NUDGE_LEAD = int(os.environ.get("BULBUL_NUDGE_LEAD", "30"))    # minutes ahead that count as "coming up"
 
 SYSTEM_PROMPT = """You are Bulbul, a calm, warm, slightly witty personal assistant for a busy ITB student \
 who juggles classes, a part-time job and organisation roles. You are an original persona.
@@ -609,6 +612,39 @@ def nudge(client: genai.Client, tts_client: genai.Client | None) -> None:
         speak(tts_client, text)
 
 
+# ---------- automatic scheduler ----------
+
+def coming_up(now: datetime, announced: set) -> list[dict]:
+    """Timed events starting and open tasks due within NUDGE_LEAD minutes that weren't announced yet."""
+    end = now + timedelta(minutes=NUDGE_LEAD)
+    items = []
+    for e in fetch_events(now, end):
+        if not e["all_day"] and now <= parse_iso(e["start"]) <= end and ("event", e["id"]) not in announced:
+            items.append({"kind": "event", "key": ("event", e["id"]), "title": e["title"], "time": e["start"]})
+    for t in read_tasks():
+        if not t["done"] and t["due"] and now <= parse_iso(t["due"]) <= end \
+                and ("task", t["title"], t["due"]) not in announced:
+            items.append({"kind": "task deadline", "key": ("task", t["title"], t["due"]),
+                          "title": t["title"], "time": t["due"]})
+    return items
+
+
+def scheduler_check(client: genai.Client, announced: set) -> str | None:
+    """One automatic check. Returns a spoken heads-up for new upcoming items, or None (no API call then)."""
+    items = coming_up(datetime.now(TZ), announced)
+    if not items:
+        return None
+    log("scheduler", f"{len(items)} item(s) within {NUDGE_LEAD} min: " + ", ".join(i["title"] for i in items))
+    shown = [{k: v for k, v in i.items() if k != "key"} for i in items]
+    prompt = (f"{now_line()}\nThese start or are due within the next {NUDGE_LEAD} minutes:\n{json.dumps(shown)}\n"
+              "Give the user one short spoken heads-up about them, saying how long is left. Don't ask a question.")
+    config = types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT)
+    resp = call_with_fallback(list(CHAT_MODELS), "nudge", lambda model: client.models.generate_content(
+        model=model, contents=prompt, config=config))
+    announced.update(i["key"] for i in items)  # only after success, so a failed call retries next check
+    return (resp.text or "").strip()
+
+
 def main():
     global calendar
     parser = argparse.ArgumentParser(description="Bulbul laptop prototype")
@@ -628,8 +664,27 @@ def main():
         return
 
     bot = Bulbul(client)
+    busy = threading.Lock()  # one turn at a time: the Calendar client isn't thread-safe, and one voice at a time
+    announced: set = set()
+
+    def auto_checks():
+        time.sleep(5)
+        while True:
+            with busy:
+                try:
+                    text = scheduler_check(client, announced)
+                    if text:
+                        print(f"\nBulbul (proactive): {text}")
+                        if tts_client:
+                            speak(tts_client, text)
+                except Exception as err:
+                    print(f"(scheduler error: {err})")
+            time.sleep(NUDGE_EVERY)
+
+    threading.Thread(target=auto_checks, daemon=True).start()
     prompt = "\nYou (Enter to talk, or type): " if args.listen else "\nYou: "
-    print("Bulbul is ready. Type 'exit' to quit.")
+    print(f"Bulbul is ready. Type 'exit' to quit. (Heads-ups: anything within {NUDGE_LEAD} min, "
+          f"checked every {NUDGE_EVERY} s.)")
     while True:
         try:
             text = input(prompt).strip()
@@ -638,20 +693,21 @@ def main():
         if text.lower() == "exit":
             break
         try:
-            if text:
-                reply = bot.ask(text)
-            elif args.listen:
-                heard = transcribe(client, record())
-                if not heard:
-                    print("(didn't catch that, try again)")
+            with busy:
+                if text:
+                    reply = bot.ask(text)
+                elif args.listen:
+                    heard = transcribe(client, record())
+                    if not heard:
+                        print("(didn't catch that, try again)")
+                        continue
+                    print(f"You (heard): {heard}")
+                    reply = bot.ask(heard)
+                else:
                     continue
-                print(f"You (heard): {heard}")
-                reply = bot.ask(heard)
-            else:
-                continue
-            print(f"Bulbul: {reply}")
-            if tts_client:
-                speak(tts_client, reply)
+                print(f"Bulbul: {reply}")
+                if tts_client:
+                    speak(tts_client, reply)
         except Exception as err:
             print(f"(error: {err})")
     try:

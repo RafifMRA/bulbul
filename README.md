@@ -12,7 +12,7 @@ Bulbul is a voice-first AI second brain for ITB students who juggle classes, par
 - **Session journal.** When you quit, Bulbul writes a one- or two-sentence summary of the session to a dated journal file.
 - **Voice.** `--listen` records push-to-talk audio and transcribes it, and the screen shows `You (heard): ...` before Bulbul answers. `--speak` reads every reply aloud with a Gemini voice. If every Gemini voice model fails (busy or out of quota), Bulbul switches to an offline Windows voice through pyttsx3 for five minutes, so it keeps talking without network or quota.
 - **Model fallback that keeps the conversation.** When a chat model fails, Bulbul moves to the next one and hands it the conversation so far. If the failed attempt had already created an event or saved a task, Bulbul tells the next model, which confirms the action and doesn't repeat it.
-- **Proactive heads-up.** `--nudge` checks the next 24 hours and gives one short heads-up about the most important item.
+- **Automatic heads-up.** While Bulbul runs, it checks your calendar and tasks every minute. When an event starts or a task falls due within 30 minutes, Bulbul tells you on its own, once per item, with the time left. The UI's heads-up button and `--nudge` give a manual summary of the next 24 hours.
 - **Desktop UI.** `bulbul_ui.py` opens a full-screen window with an animated sphere that shows when Bulbul listens, thinks and speaks.
 - **Visible tool calls.** Every calendar action prints a `[tool] ...` line, so you can see Bulbul call the real API.
 
@@ -49,7 +49,7 @@ The terminal version runs the same assistant:
 .\.venv\Scripts\python.exe bulbul.py                    # type in, text out
 .\.venv\Scripts\python.exe bulbul.py --speak            # also speak every reply
 .\.venv\Scripts\python.exe bulbul.py --listen --speak   # Enter to start talking, Enter to stop
-.\.venv\Scripts\python.exe bulbul.py --nudge --speak    # one-shot heads-up for the next 24 hours
+.\.venv\Scripts\python.exe bulbul.py --nudge --speak    # one-shot summary of the next 24 hours, then exit
 ```
 
 Type `exit` to quit. In `--listen` mode you can still type a message instead of pressing Enter.
@@ -64,7 +64,9 @@ Bulbul keeps memory on your laptop as plain Markdown in the `memory` folder, whi
 
 You can open, edit or delete these files yourself. Delete the folder to make Bulbul forget everything.
 
-Optional environment variables: `BULBUL_MODEL` sets the chat model (default `gemini-3.8-flash`), `BULBUL_TTS_MODEL` the speech model (default `gemini-3.8-flash-tts`), `BULBUL_VOICE` the Gemini voice (default `Charon`), and `BULBUL_OFFLINE_VOICE` part of the offline voice's name (default `David`).
+Optional environment variables: `BULBUL_MODEL` sets the chat model (default `gemini-3.8-flash`), `BULBUL_TTS_MODEL` the speech model (default `gemini-3.8-flash-tts`), `BULBUL_VOICE` the Gemini voice (default `Charon`), and `BULBUL_OFFLINE_VOICE` part of the offline voice's name (default `David`). `BULBUL_NUDGE_EVERY` sets the seconds between automatic checks (default 60) and `BULBUL_NUDGE_LEAD` how many minutes ahead count as coming up (default 30).
+
+To demo the automatic heads-up, ask Bulbul to schedule something 15 minutes from now. Within a minute Bulbul announces it.
 
 ## What is real and what is simulated
 
@@ -74,20 +76,22 @@ Real:
 
 Simulated:
 - **The laptop stands in for the sphere.** This prototype has no ESP32-S3 hardware.
-- **You trigger the nudge by hand** with `--nudge`. In the product a scheduler would run it.
+- **The scheduler runs inside the app on the laptop.** Heads-ups happen only while `bulbul_ui.py` or `bulbul.py` is open. The sphere would run the same check around the clock.
 - **The calendar data is synthetic.** We use a demo Google account seeded with a calculus lecture, a committee meeting, a part-time shift and a proposal deadline.
 
 ## Known limitations
 
 Bulbul can't:
 - invite people, or add guests or video-call links to events
-- set reminders at a chosen time, or send notifications (`--nudge` only runs when you start it)
+- set a reminder at a time you choose (heads-ups use one fixed lead time, 30 minutes by default)
+- give heads-ups while the app is closed, or send phone notifications
+- remember which heads-ups it gave after a restart (it may repeat one)
 - create recurring events
 - edit, move or delete existing events
 - read or write any calendar except your primary one
 - use a time zone other than Asia/Jakarta (UTC+07:00)
 - consider all-day events when it checks clashes and free slots (it ignores them)
-- remind you about task deadlines, or put tasks on your calendar (tasks live in `memory\tasks.md` only)
+- put tasks on your calendar (tasks live in `memory\tasks.md` only)
 - edit or delete a saved fact or task by voice (edit the Markdown files instead)
 - find a fact by meaning: `recall` matches keywords, so "Where do I work?" finds "barista" only through a shared word or because Bulbul gets the full list when nothing matches
 - encrypt or sync your memory (it stays as plain files on one laptop)
@@ -97,6 +101,10 @@ Bulbul can't:
 Other limits:
 - **The free Gemini tier is tight.** Models return 503 when busy and 429 past their quota: `gemini-3.5-flash-lite` allows 15 requests per minute, and `gemini-3.8-flash-tts` allows 10 requests per day. Bulbul switches to the next model and prints a line when it does, which adds a delay. Set `BULBUL_MODEL` and `BULBUL_TTS_MODEL` to a working model to skip the switching.
 - **Noise can reach transcription.** Bulbul skips transcription when the recording holds silence or quiet room noise. Loud background sounds still go through and can produce an odd transcript, which you see on screen as `You (heard): ...`.
+
+## Next
+
+- Notes folder search: let Bulbul search a folder of your own notes to answer questions
 
 ## Third-party APIs
 

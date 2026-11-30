@@ -213,6 +213,14 @@ class App:
             self.set_state("speaking")
             b.speak(self.tts, text)
 
+    def auto_timer(self) -> None:
+        """Queue an automatic check every NUDGE_EVERY seconds (first one soon after start) when not busy."""
+        time.sleep(5)
+        while True:
+            if self.jobs.empty():
+                self.jobs.put(("auto",))
+            time.sleep(b.NUDGE_EVERY)
+
     def worker(self) -> None:
         try:
             b.calendar = b.get_calendar()
@@ -222,8 +230,22 @@ class App:
             print(f"(startup error: {err})")
             return
         self.set_state("idle")
+        self.announced: set = set()
+        threading.Thread(target=self.auto_timer, daemon=True).start()
         while True:
             job = self.jobs.get()
+            if job[0] == "auto":  # automatic check: quiet unless something is coming up
+                try:
+                    text = b.scheduler_check(self.client, self.announced)
+                    if text:
+                        print(f"Bulbul (proactive): {text}")
+                        if self.speak_on:
+                            self.set_state("speaking")
+                            b.speak(self.tts, text)
+                        self.set_state("idle")
+                except Exception as err:
+                    print(f"(scheduler error: {err})")
+                continue
             if job[0] == "quit":
                 try:
                     b.write_journal(self.client, self.bot)
