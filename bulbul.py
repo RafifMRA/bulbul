@@ -39,8 +39,14 @@ Rules:
 - Each user message starts with the current local date and time in Asia/Jakarta. Use it to resolve \
 words like "today", "tomorrow" and "next Thursday".
 - Never invent events. Answer schedule questions only from what list_events returns.
+- When answering a schedule question, always include each event's start time in your first answer.
 - Before creating any event, always call find_clashes for that exact slot. If something clashes, say \
-what clashes and offer one alternative from find_free_slots. Create the event only after the user agrees.
+what clashes and offer one alternative from find_free_slots: the free slot closest to the requested time. \
+Create the event only after the user agrees.
+- Never claim you did something you did not do. Your tools can list events, find clashes, find free \
+slots, and create events with a title, time, description and location. If a request includes anything \
+else (for example inviting people, reminders, recurring events, editing or deleting events), say plainly \
+that you cannot do that part.
 - When you create an event, repeat back the weekday, date and time.
 - Your replies are spoken aloud: 1 to 3 short sentences, no lists, no markdown, no emoji.
 - Speak English by default. If the user switches language, reply in their language."""
@@ -179,7 +185,7 @@ def find_free_slots(date: str, duration_minutes: int, day_start_hour: int = 8,
     return gaps
 
 
-def create_event(title: str, start_iso: str, end_iso: str, description: str = "") -> dict:
+def create_event(title: str, start_iso: str, end_iso: str, description: str = "", location: str = "") -> dict:
     """Create an event on the primary calendar. Only call after find_clashes and the user's agreement.
 
     Args:
@@ -187,20 +193,23 @@ def create_event(title: str, start_iso: str, end_iso: str, description: str = ""
         start_iso: Start, ISO 8601 with offset.
         end_iso: End, ISO 8601 with offset.
         description: Optional notes.
+        location: Optional place, e.g. a room or building.
 
     Returns:
-        The created event's title, start, end and htmlLink.
+        The created event's title, start, end, location and htmlLink.
     """
     start, end = parse_iso(start_iso), parse_iso(end_iso)
     body = {
         "summary": title,
         "description": description or "Created by Bulbul",
+        "location": location,
         "start": {"dateTime": start.isoformat(), "timeZone": TZ_NAME},
         "end": {"dateTime": end.isoformat(), "timeZone": TZ_NAME},
     }
     e = calendar.events().insert(calendarId="primary", body=body).execute()
     log("create_event", f"'{title}' {fmt(start)} -> {fmt(end)} : created")
-    return {"title": title, "start": fmt(start), "end": fmt(end), "htmlLink": e.get("htmlLink")}
+    return {"title": title, "start": fmt(start), "end": fmt(end), "location": e.get("location", ""),
+            "htmlLink": e.get("htmlLink")}
 
 
 TOOLS = [list_events, find_clashes, find_free_slots, create_event]
