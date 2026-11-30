@@ -278,7 +278,7 @@ def call_with_fallback(models: list[str], label: str, call):
 def synthesize(tts_client: genai.Client, text: str) -> bytes:
     """Gemini TTS via the Interactions API; returns WAV bytes."""
     resp = call_with_fallback(TTS_MODELS, "tts", lambda model: tts_client.interactions.create(
-        model=model, input=f"Say this in a calm, warm, confident voice at a natural pace: {text}",
+        model=model, input=text,
         response_modalities=["audio"], generation_config={"speech_config": [{"voice": VOICE}]}))
     data = resp.output_audio.data
     return base64.b64decode(data) if isinstance(data, str) else data
