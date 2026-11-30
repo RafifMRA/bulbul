@@ -25,7 +25,7 @@ Bulbul is a voice-first AI second brain for ITB students juggling classes, part-
 - First run opens a browser consent screen. The "Google hasn't verified this app" warning is expected in Testing mode.
 
 ## Models (configurable via env, with automatic fallbacks)
-- Chat and tool calling: `BULBUL_MODEL`, default `gemini-3.8-flash`, fallback `gemini-2.5-flash`.
+- Chat and tool calling: `BULBUL_MODEL`, default `gemini-3.8-flash`, fallbacks `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite` (`gemini-2.5-flash` returns 404 "no longer available to new users"). Any API/network error (503 high demand, timeout, 429 per-model quota) rotates to the next model, each model tried at most once per turn; requests time out after 45 s, no SDK retries.
 - Speech: `BULBUL_TTS_MODEL`, default `gemini-3.8-flash-tts`, fallbacks `gemini-3.1-flash-tts-preview`, `gemini-2.5-flash-preview-tts`.
 - Voice: `BULBUL_VOICE`, default `Charon`. TTS returns raw 16-bit PCM mono at 24 kHz.
 - If a model returns 404 / not found / not available on this tier, try the next fallback automatically and print which model is in use. The key is on the free tier (no billing).
