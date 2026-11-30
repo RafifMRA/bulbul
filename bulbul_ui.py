@@ -3,6 +3,29 @@
 Run:  .\\.venv\\Scripts\\python.exe bulbul_ui.py [--speak]
 """
 
+# ======================= VISUAL IDENTITY: every look value lives here =======================
+BG_TOP, BG_BOTTOM = "#060B16", "#000000"      # night desk: vertical gradient, no white backgrounds
+CARD, CARD_LINE = "#0A1222", "#18233A"        # conversation card and hairlines
+FIELD = "#0B1426"                             # text input fill
+SNOW, SECOND, MUTED = "#F1F5F9", "#A3B1C6", "#7D8BA3"  # text: main, secondary, labels (>= 4.5:1 on BG)
+ON_ACCENT = "#04111A"                         # text on a coloured button
+STATE_COLOURS = {
+    "starting": "#64748B",
+    "idle": "#2DD4BF",       # ready: teal
+    "listening": "#F87171",  # listening: red
+    "thinking": "#FBBF24",   # thinking: amber
+    "speaking": "#A78BFA",   # speaking: violet
+    "closing": "#64748B",
+}
+STATE_WORDS = {"starting": "connecting to your calendar", "idle": "ready", "listening": "listening",
+               "thinking": "thinking", "speaking": "speaking", "closing": "saving today's journal"}
+HEADLINE_FONT, HEADLINE_FONT_MEDIUM = "Space Grotesk", "Space Grotesk Medium"
+MONO_FONT, MONO_FONT_MEDIUM = "IBM Plex Mono", "IBM Plex Mono Medium"
+FALLBACK_HEADLINE, FALLBACK_MONO = "Segoe UI", "Consolas"   # system fonts if the bundled ones fail
+# Sphere: same geometry and motion as the video's ParticleSphere.tsx (bulbul-video/src/components).
+SPHERE_POINTS, SPHERE_LINK_DISTANCE, SPHERE_LINK_KEEP, SPHERE_PERSPECTIVE = 240, 0.3, 0.62, 3.4
+# ============================================================================================
+
 import argparse
 import ctypes
 import math
@@ -20,23 +43,7 @@ import sounddevice as sd
 
 import bulbul as b
 
-# ---------- night stage palette ----------
-STAGE, RAIL, FIELD, LINE = "#0e0d0c", "#161412", "#1c1a17", "#2b2824"
-CREAM, SECOND, MUTED, SAND, SAGE = "#f3ecdf", "#aca395", "#8d8579", "#dcc6a6", "#93b99f"
-INK = "#1a1510"  # text on the lamp-coloured primary button
-LAMP, CORAL, DUSK, GOLD, ASH = "#e7a64a", "#ee5d49", "#86a1dc", "#f2c76e", "#5d564e"
-STATES = {  # state: (sphere colour, word under the sphere)
-    "starting": (ASH, "connecting to your calendar"),
-    "idle": (LAMP, "ready"),
-    "listening": (CORAL, "listening"),
-    "thinking": (DUSK, "thinking"),
-    "speaking": (GOLD, "speaking"),
-    "closing": (ASH, "saving today's journal"),
-}
 FONT_DIR = Path(__file__).resolve().parent / "assets" / "fonts"
-UI = "Segoe UI"
-
-
 for _path in FONT_DIR.glob("*.ttf"):  # register before Tk starts, for this process only (FR_PRIVATE)
     try:
         ctypes.windll.gdi32.AddFontResourceExW(str(_path), 0x10, 0)
@@ -44,28 +51,74 @@ for _path in FONT_DIR.glob("*.ttf"):  # register before Tk starts, for this proc
         pass
 
 
-def load_fonts() -> tuple[str, str]:
-    """(display, caption) family names: the bundled Fraunces faces, or Georgia if they didn't load."""
-    families = set(tkfont.families())
-    display = "Fraunces 72pt SemiBold" if "Fraunces 72pt SemiBold" in families else "Georgia"
-    caption = "Fraunces 36pt" if "Fraunces 36pt" in families else "Georgia"
-    return display, caption
-
-
 def blend(hex1: str, hex2: str, t: float) -> str:
     """Mix two #rrggbb colours: t=0 gives hex1, t=1 gives hex2."""
     a = [int(hex1[i:i + 2], 16) for i in (1, 3, 5)]
     c = [int(hex2[i:i + 2], 16) for i in (1, 3, 5)]
+    t = min(1.0, max(0.0, t))
     return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(a, c))
 
 
-def round_rect(c: tk.Canvas, x1, y1, x2, y2, r, **kw):
-    pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2, x2 - r, y2,
-           x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
-    return c.create_polygon(pts, smooth=True, **kw)
+# ---------- the video's sphere, ported exactly (Remotion random() included, so the mesh is identical) ----------
+
+def _remotion_random(seed: str) -> float:
+    m, h = 0xFFFFFFFF, 0
+    for ch in seed:
+        h = ((h << 5) - h + ord(ch)) & m
+    t = (h + 0x6D2B79F5) & m
+    t = ((t ^ (t >> 15)) * (t | 1)) & m
+    t ^= (t + (((t ^ (t >> 7)) * (t | 61)) & m)) & m
+    return ((t ^ (t >> 14)) & m) / 4294967296
 
 
-# ---------- drawn icons: one 2 px stroke family, sized to the button ----------
+def _sphere_mesh():
+    golden = math.pi * (3 - math.sqrt(5))
+    pts = []
+    for i in range(SPHERE_POINTS):
+        y = 1 - (i / (SPHERE_POINTS - 1)) * 2
+        r = math.sqrt(1 - y * y)
+        pts.append((math.cos(golden * i) * r, y, math.sin(golden * i) * r,
+                    _remotion_random(f"bulbul-phase-{i}") * math.pi * 2))
+    links = [(i, j) for i in range(len(pts)) for j in range(i + 1, len(pts))
+             if math.dist(pts[i][:3], pts[j][:3]) < SPHERE_LINK_DISTANCE
+             and _remotion_random(f"bulbul-link-{i}-{j}") < SPHERE_LINK_KEEP]
+    return np.array(pts), links
+
+
+POINTS, LINKS = _sphere_mesh()
+
+
+def _bezier_ease(x: float, x1=0.33, y1=0.0, x2=0.2, y2=1.0) -> float:
+    """CSS cubic-bezier easing (the video's pulse curve)."""
+    lo, hi = 0.0, 1.0
+    for _ in range(24):
+        u = (lo + hi) / 2
+        bx = 3 * (1 - u) ** 2 * u * x1 + 3 * (1 - u) * u ** 2 * x2 + u ** 3
+        lo, hi = (u, hi) if bx < x else (lo, u)
+    u = (lo + hi) / 2
+    return 3 * (1 - u) ** 2 * u * y1 + 3 * (1 - u) * u ** 2 * y2 + u ** 3
+
+
+def pulse_value(frames_since: float) -> float:
+    """The video's single pulse: swell over 7 frames, settle by frame 36 (30 fps)."""
+    if frames_since < 0 or frames_since >= 36:
+        return 0.0
+    if frames_since < 7:
+        return _bezier_ease(frames_since / 7)
+    return 1 - _bezier_ease((frames_since - 7) / 29)
+
+
+# ---------- drawn controls ----------
+
+def pill(c: tk.Canvas, x1, y1, x2, y2, fill, outline=None, width=1):
+    """A true pill: two half circles and a rectangle (outline drawn as a slightly larger pill behind)."""
+    if outline:
+        pill(c, x1 - width, y1 - width, x2 + width, y2 + width, outline)
+    r = (y2 - y1) / 2
+    c.create_oval(x1, y1, x1 + 2 * r, y2, fill=fill, outline="")
+    c.create_oval(x2 - 2 * r, y1, x2, y2, fill=fill, outline="")
+    c.create_rectangle(x1 + r, y1, x2 - r, y2, fill=fill, outline="")
+
 
 def icon_mic(c, x, y, s, col):
     c.create_line(x, y - 7 * s, x, y + 1 * s, width=7 * s, capstyle="round", fill=col)
@@ -76,7 +129,7 @@ def icon_mic(c, x, y, s, col):
 
 
 def icon_stop(c, x, y, s, col):
-    round_rect(c, x - 6 * s, y - 6 * s, x + 6 * s, y + 6 * s, 3 * s, fill=col, outline="")
+    c.create_rectangle(x - 6 * s, y - 6 * s, x + 6 * s, y + 6 * s, fill=col, outline="")
 
 
 def icon_clock(c, x, y, s, col):
@@ -103,13 +156,13 @@ def icon_send(c, x, y, s, col):
 
 
 class Pill(tk.Canvas):
-    """A drawn button: rounded pill, drawn icon, hover, keyboard focus ring (Tab, then Enter or Space)."""
+    """A drawn button: pill, drawn icon, hover, keyboard focus ring (Tab, then Enter or Space)."""
 
-    def __init__(self, parent, text, icon, command, s, fill, fg, hover, width, height=52, bg=STAGE):
-        super().__init__(parent, width=width * s, height=height * s, bg=bg, highlightthickness=0,
+    def __init__(self, parent, text, icon, command, s, fill, fg, font, width, height=52, outline=None):
+        super().__init__(parent, width=width * s, height=height * s, bg=BG_BOTTOM, highlightthickness=0,
                          cursor="hand2", takefocus=1)
-        self.text, self.icon, self.command, self.s = text, icon, command, s
-        self.fill, self.fg, self.hover_fill = fill, fg, hover
+        self.text, self.icon, self.command, self.s, self.font = text, icon, command, s, font
+        self.fill, self.fg, self.outline = fill, fg, outline
         self.hovered = self.focused = False
         for ev, fn in (("<Enter>", lambda e: self._set("hovered", True)),
                        ("<Leave>", lambda e: self._set("hovered", False)),
@@ -123,10 +176,11 @@ class Pill(tk.Canvas):
         setattr(self, attr, value)
         self.redraw()
 
-    def update_look(self, text=None, icon=None, fill=None, fg=None, hover=None):
+    def update_look(self, text=None, icon=None, fill=None, fg=None, outline=None):
         self.text = text if text is not None else self.text
         self.icon = icon or self.icon
-        self.fill, self.fg, self.hover_fill = fill or self.fill, fg or self.fg, hover or self.hover_fill
+        self.fill, self.fg = fill or self.fill, fg or self.fg
+        self.outline = outline if outline is not None else self.outline
         self.redraw()
 
     def redraw(self):
@@ -134,17 +188,17 @@ class Pill(tk.Canvas):
         w, h, s = self.winfo_width(), self.winfo_height(), self.s
         if w < 4:
             return
-        inset = 3 * s
-        if self.focused:  # focus ring in the lamp colour, outside the fill
-            round_rect(self, 1, 1, w - 1, h - 1, (h - 2) / 2, fill="", outline=LAMP, width=2 * s)
-        round_rect(self, inset, inset, w - inset, h - inset, (h - 2 * inset) / 2,
-                   fill=self.hover_fill if self.hovered else self.fill, outline="")
+        g = 4 * s
+        if self.focused:
+            pill(self, 1, 1, w - 1, h - 1, STATE_COLOURS["idle"])
+            pill(self, 3, 3, w - 3, h - 3, self["bg"])
+        fill = blend(self.fill, SNOW, 0.12) if self.hovered else self.fill
+        pill(self, g, g, w - g, h - g, fill, outline=self.outline)
         if self.text:
-            f = self.__dict__.setdefault("font", tkfont.Font(family=UI, size=11, weight="bold"))
-            total = 30 * s + f.measure(self.text)
+            total = 30 * s + self.font.measure(self.text)
             x0 = (w - total) / 2
             self.icon(self, x0 + 9 * s, h / 2, s, self.fg)
-            self.create_text(x0 + 30 * s, h / 2, text=self.text, anchor="w", fill=self.fg, font=f)
+            self.create_text(x0 + 30 * s, h / 2, text=self.text, anchor="w", fill=self.fg, font=self.font)
         else:
             self.icon(self, w / 2, h / 2, s, self.fg)
 
@@ -175,121 +229,199 @@ class App:
         self.jobs: queue.Queue = queue.Queue()      # UI -> worker, run one at a time
         self.state = "starting"
         self.stream, self.chunks = None, []
-        self.level = 0.0  # smoothed mic level while listening, 0..1
+        self.level = 0.0                 # smoothed voice level (mic while listening, reply while speaking)
+        self.pulse_at = -1e9             # time of the last single pulse (reply or heads-up)
+        self.colour = STATE_COLOURS["starting"]
+        self.rot_y, self.last_t = 0.0, time.time()
         self.t0 = time.time()
-        self.s = max(1.0, root.winfo_fpixels("1i") / 96)  # pixel scale for drawn parts on high-DPI screens
-        self.display_font, self.caption_font = load_fonts()
+        self.s = max(1.0, root.winfo_fpixels("1i") / 96)  # pixel scale on high-DPI screens
+        fams = set(tkfont.families())
+        pick = lambda name, fallback: name if name in fams else fallback
+        self.f_head = pick(HEADLINE_FONT, FALLBACK_HEADLINE)
+        self.f_head_med = pick(HEADLINE_FONT_MEDIUM, self.f_head)
+        self.f_mono = pick(MONO_FONT, FALLBACK_MONO)
+        self.f_mono_med = pick(MONO_FONT_MEDIUM, self.f_mono)
         self._build()
         sys.stdout = LineOutbox(self.ui_queue)
         threading.Thread(target=self.worker, daemon=True).start()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.tick()
 
-    # ---------- layout ----------
+    # ---------- layout: one canvas, so the night gradient runs behind everything ----------
 
     def _build(self) -> None:
         r, s = self.root, self.s
         r.title("Bulbul")
-        r.configure(bg=STAGE)
+        r.configure(bg=BG_BOTTOM)
         r.geometry("1280x800")
         r.minsize(1024, 680)
-        r.state("zoomed")  # full screen for recording; bars are packed edge-first so they never clip
-        r.option_add("*selectBackground", blend(LAMP, STAGE, 0.55))
-        r.option_add("*selectForeground", CREAM)
+        r.state("zoomed")
+        self.c = c = tk.Canvas(r, bg=BG_BOTTOM, highlightthickness=0)
+        c.pack(fill="both", expand=True)
 
-        # Right rail: the full conversation, with every tool call as proof.
-        rail = tk.Frame(r, bg=RAIL, width=int(460 * s))
-        rail.pack(side="right", fill="y")
-        rail.pack_propagate(False)
-        tk.Label(rail, text="Conversation", bg=RAIL, fg=CREAM, font=(UI, 12, "bold"), anchor="w").pack(
-            fill="x", padx=28 * s, pady=(30 * s, 2 * s))
-        tk.Label(rail, text="Everything Bulbul hears, says and does", bg=RAIL, fg=MUTED, font=(UI, 9),
-                 anchor="w").pack(fill="x", padx=28 * s, pady=(0, 14 * s))
-        tk.Frame(rail, bg=LINE, height=1).pack(fill="x", padx=28 * s)
-        self.log = tk.Text(rail, bg=RAIL, fg=CREAM, relief="flat", wrap="word", padx=28 * s, pady=18 * s,
-                           height=1, font=(UI, 11), state="disabled", spacing1=3, spacing3=8, cursor="arrow",
-                           insertbackground=CREAM, selectbackground=blend(LAMP, RAIL, 0.55), bd=0,
-                           highlightthickness=0)
-        self.log.pack(fill="both", expand=True)
-        self.log.tag_configure("you", foreground=SAND, font=(UI, 11, "bold"))
-        self.log.tag_configure("bulbul", foreground=CREAM, font=(UI, 11))
-        self.log.tag_configure("proactive", foreground=LAMP, font=(UI, 11, "bold"))
-        self.log.tag_configure("tool", foreground=SAGE, font=("Consolas", 9), lmargin1=14 * s, lmargin2=14 * s)
-        self.log.tag_configure("note", foreground=MUTED, font=(UI, 9))
-        self.log.tag_configure("error", foreground=CORAL, font=(UI, 9))
+        c.create_text(0, 0, text="Bulbul", fill=SNOW, font=(self.f_head, 26, "bold"), anchor="nw", tags="wordmark")
+        c.create_text(0, 0, text="your second brain for a busy week", fill=MUTED, font=(self.f_mono, 10),
+                      anchor="nw", tags="tagline")
+        c.create_text(0, 0, text="", fill=SECOND, font=(self.f_mono, 11), anchor="ne", tags="clock")
+        c.create_text(0, 0, text="", fill=SECOND, font=(self.f_mono_med, 11), anchor="n", tags="status")
+        c.create_text(0, 0, text="", fill=SECOND, font=(self.f_head, 15), anchor="s", justify="center",
+                      tags="you")
+        c.create_text(0, 0, text="Ask about your week, or press Talk to Bulbul.", fill=SECOND,
+                      font=(self.f_head_med, 22), anchor="s", justify="center", tags="caption")
+
+        # Conversation card (rail) with the full log and every tool call as proof.
+        self.log = tk.Text(c, bg=CARD, fg=SNOW, relief="flat", wrap="word", padx=4, pady=4, height=1,
+                           font=(self.f_head, 11), state="disabled", spacing1=3, spacing3=8, cursor="arrow",
+                           bd=0, highlightthickness=0, selectbackground=blend(STATE_COLOURS["idle"], CARD, 0.6))
+        self.log.tag_configure("you", foreground=SNOW, font=(self.f_head_med, 11))
+        self.log.tag_configure("bulbul", foreground=SECOND, font=(self.f_head, 11))
+        self.log.tag_configure("proactive", foreground=STATE_COLOURS["speaking"], font=(self.f_head_med, 11))
+        self.log.tag_configure("tool", foreground=STATE_COLOURS["idle"], font=(self.f_mono, 9),
+                               lmargin1=12 * s, lmargin2=12 * s)
+        self.log.tag_configure("note", foreground=MUTED, font=(self.f_mono, 9))
+        self.log.tag_configure("error", foreground=STATE_COLOURS["listening"], font=(self.f_mono, 9))
         self.log.bind("<MouseWheel>", lambda e: self.log.yview_scroll(-e.delta // 120 * 2, "units"))
+        c.create_window(0, 0, window=self.log, anchor="nw", tags="logwin")
+        c.create_text(0, 0, text="Conversation", fill=SNOW, font=(self.f_head, 15, "bold"), anchor="nw",
+                      tags="railtitle")
+        c.create_text(0, 0, text="everything Bulbul hears, says and does", fill=MUTED, font=(self.f_mono, 9),
+                      anchor="nw", tags="railsub")
 
-        stage = tk.Frame(r, bg=STAGE)
-        stage.pack(side="left", fill="both", expand=True)
-
-        top = tk.Frame(stage, bg=STAGE)
-        top.pack(side="top", fill="x", padx=40 * s, pady=(26 * s, 0))
-        tk.Label(top, text="bulbul", bg=STAGE, fg=CREAM, font=(self.display_font, 28)).pack(side="left")
-        tk.Label(top, text="  your second brain for a busy week", bg=STAGE, fg=MUTED,
-                 font=(UI, 10)).pack(side="left", pady=(14 * s, 0))
-        self.clock = tk.Label(top, text="", bg=STAGE, fg=SECOND, font=(UI, 11))
-        self.clock.pack(side="right", pady=(10 * s, 0))
-
-        # Bottom: typed input, then the three actions above it.
-        bar = tk.Frame(stage, bg=STAGE)
-        bar.pack(side="bottom", fill="x", padx=40 * s, pady=(0, 30 * s))
-        field = tk.Frame(bar, bg=FIELD, highlightthickness=1, highlightbackground=LINE, highlightcolor=LAMP)
-        field.pack(side="left", fill="x", expand=True)
-        self.entry = tk.Entry(field, bg=FIELD, fg=CREAM, insertbackground=CREAM, insertwidth=2, relief="flat",
-                              font=(UI, 13), bd=0, selectbackground=blend(LAMP, FIELD, 0.55))
-        self.entry.pack(fill="x", padx=18 * s, ipady=12 * s)
-        self.entry.bind("<Return>", lambda e: self.send_text())
-        self.entry.bind("<FocusIn>", lambda e: field.configure(highlightbackground=LAMP))
-        self.entry.bind("<FocusOut>", lambda e: field.configure(highlightbackground=LINE))
-        self.placeholder = tk.Label(field, text="Type a question about your week, then press Enter",
-                                    bg=FIELD, fg=MUTED, font=(UI, 13), cursor="xterm")
-        self.placeholder.place(x=19 * s, rely=0.5, anchor="w")
-        self.placeholder.bind("<Button-1>", lambda e: self.entry.focus_set())
-        self.entry.bind("<KeyRelease>", lambda e: self.sync_placeholder())
-        Pill(bar, "", icon_send, self.send_text, s, LAMP, INK, blend(LAMP, "#ffffff", 0.15),
-             width=64, height=61).pack(side="left", padx=(12 * s, 0))
-
-        actions = tk.Frame(stage, bg=STAGE)
-        actions.pack(side="bottom", pady=(0, 18 * s))
-        self.mic = Pill(actions, "Talk to Bulbul", icon_mic, self.toggle_mic, s, LAMP, INK,
-                        blend(LAMP, "#ffffff", 0.15), width=210)
-        self.mic.pack(side="left", padx=6 * s)
-        Pill(actions, "What's next?", icon_clock, lambda: self.jobs.put(("nudge",)), s, "#23201c", CREAM,
-             "#2e2a25", width=170).pack(side="left", padx=6 * s)
-        self.voice = Pill(actions, "", icon_speaker, self.toggle_voice, s, "#23201c", CREAM, "#2e2a25", width=150)
-        self.voice.pack(side="left", padx=6 * s)
+        # Controls.
+        btn_font = tkfont.Font(family=self.f_head, size=11, weight="bold")
+        self.mic = Pill(c, "Talk to Bulbul", icon_mic, self.toggle_mic, s, STATE_COLOURS["idle"], ON_ACCENT,
+                        btn_font, width=220)
+        self.next_btn = Pill(c, "What's next?", icon_clock, lambda: self.jobs.put(("nudge",)), s, CARD, SNOW,
+                             btn_font, width=176, outline=CARD_LINE)
+        self.voice = Pill(c, "", icon_speaker, self.toggle_voice, s, CARD, SNOW, btn_font, width=150,
+                          outline=CARD_LINE)
         self._voice_look()
+        self.field = tk.Canvas(c, height=60 * s, bg=BG_BOTTOM, highlightthickness=0)
+        self.entry = tk.Entry(self.field, bg=FIELD, fg=SNOW, insertbackground=SNOW, insertwidth=2, relief="flat",
+                              font=(self.f_head, 13), bd=0, highlightthickness=0,
+                              selectbackground=blend(STATE_COLOURS["idle"], FIELD, 0.6))
+        self.entry.bind("<Return>", lambda e: self.send_text())
+        self.entry.bind("<KeyRelease>", lambda e: self._draw_field())
+        self.entry.bind("<FocusIn>", lambda e: self._draw_field())
+        self.entry.bind("<FocusOut>", lambda e: self._draw_field())
+        self.field.bind("<Configure>", lambda e: self._draw_field())
+        self.field.bind("<Button-1>", lambda e: self.entry.focus_set())
+        self.send = Pill(c, "", icon_send, self.send_text, s, STATE_COLOURS["idle"], ON_ACCENT, btn_font,
+                         width=60, height=60)
+        for name, w in (("micwin", self.mic), ("nextwin", self.next_btn), ("voicewin", self.voice),
+                        ("fieldwin", self.field), ("sendwin", self.send)):
+            c.create_window(0, 0, window=w, anchor="nw", tags=name)
 
-        # Captions under the sphere: what you said (small), what Bulbul said (large).
-        self.you_caption = tk.Label(stage, text="", bg=STAGE, fg=SECOND, font=(UI, 13), justify="center")
-        self.you_caption.pack(side="bottom", pady=(0, 30 * s))
-        self.caption = tk.Label(stage, text="Ask about your week, or press Talk to Bulbul.", bg=STAGE, fg=SECOND,
-                                font=(self.caption_font, 24), justify="center")
-        self.caption.pack(side="bottom", pady=(0, 10 * s))
-        self.label = tk.Label(stage, text="", bg=STAGE, fg=LAMP, font=(UI, 10, "bold"))
-        self.label.pack(side="bottom", pady=(0, 6 * s))
-
-        self.canvas = tk.Canvas(stage, bg=STAGE, highlightthickness=0)
-        self.canvas.pack(side="top", fill="both", expand=True)
-        stage.bind("<Configure>", lambda e: self._wrap(e.width))
+        # Sphere items are created once and moved every frame (fast enough for 30 fps).
+        self.glow = [c.create_oval(0, 0, 0, 0, outline="", fill=BG_TOP) for _ in range(16)]
+        self.ring = c.create_oval(0, 0, 0, 0, outline="", width=1.5 * s)
+        self.lines = [c.create_line(0, 0, 0, 0, width=max(1, 1.1 * s)) for _ in LINKS]
+        self.dots = [c.create_oval(0, 0, 0, 0, outline="") for _ in range(len(POINTS))]
+        self._fills = {}
+        c.tag_raise("status")
+        c.bind("<Configure>", self.layout)
         self.entry.focus_set()
 
-    def _wrap(self, width: int) -> None:
-        w = max(400, min(width - 160 * self.s, 1000 * self.s))
-        self.caption.configure(wraplength=w)
-        self.you_caption.configure(wraplength=w)
+    def grad(self, y: float) -> str:
+        h = max(1, self.c.winfo_height())
+        return blend(BG_TOP, BG_BOTTOM, y / h)
+
+    def layout(self, event=None) -> None:
+        c, s = self.c, self.s
+        W, H = c.winfo_width(), c.winfo_height()
+        if W < 50 or H < 50:
+            return
+        m = 32 * s
+        c.delete("bg")
+        bands = 72
+        for i in range(bands):  # night desk gradient, top to bottom
+            c.create_rectangle(0, H * i / bands, W, H * (i + 1) / bands + 1, outline="",
+                               fill=blend(BG_TOP, BG_BOTTOM, i / (bands - 1)), tags="bg")
+        rail_w = 440 * s
+        x1, y1, x2, y2 = W - m - rail_w, m, W - m, H - m
+        r = 24 * s  # conversation card with rounded corners and a hairline
+        for (ax, ay) in ((x1, y1), (x2 - 2 * r, y1), (x1, y2 - 2 * r), (x2 - 2 * r, y2 - 2 * r)):
+            c.create_oval(ax - 1, ay - 1, ax + 2 * r + 1, ay + 2 * r + 1, fill=CARD_LINE, outline="", tags="bg")
+        c.create_rectangle(x1 + r, y1 - 1, x2 - r, y2 + 1, fill=CARD_LINE, outline="", tags="bg")
+        c.create_rectangle(x1 - 1, y1 + r, x2 + 1, y2 - r, fill=CARD_LINE, outline="", tags="bg")
+        for (ax, ay) in ((x1, y1), (x2 - 2 * r, y1), (x1, y2 - 2 * r), (x2 - 2 * r, y2 - 2 * r)):
+            c.create_oval(ax, ay, ax + 2 * r, ay + 2 * r, fill=CARD, outline="", tags="bg")
+        c.create_rectangle(x1 + r, y1, x2 - r, y2, fill=CARD, outline="", tags="bg")
+        c.create_rectangle(x1, y1 + r, x2, y2 - r, fill=CARD, outline="", tags="bg")
+        c.create_line(x1 + 28 * s, y1 + 92 * s, x2 - 28 * s, y1 + 92 * s, fill=CARD_LINE, tags="bg")
+        c.tag_lower("bg")
+        c.coords("railtitle", x1 + 28 * s, y1 + 28 * s)
+        c.coords("railsub", x1 + 28 * s, y1 + 58 * s)
+        c.coords("logwin", x1 + 24 * s, y1 + 106 * s)
+        c.itemconfigure("logwin", width=rail_w - 48 * s, height=y2 - y1 - 130 * s)
+
+        stage_w = x1 - m
+        cx = stage_w / 2 + m / 2
+        c.coords("wordmark", m + 8 * s, m)
+        c.coords("tagline", m + 10 * s, m + 44 * s)
+        c.coords("clock", x1 - 16 * s, m + 10 * s)
+
+        field_y = H - m - 60 * s
+        actions_y = field_y - 24 * s - 52 * s
+        c.coords("fieldwin", m + 8 * s, field_y)
+        c.itemconfigure("fieldwin", width=stage_w - 8 * s - 76 * s)
+        c.coords("sendwin", m + stage_w - 68 * s, field_y)
+        widths = [220 * s, 176 * s, 150 * s]
+        gap = 12 * s
+        x = cx - (sum(widths) + 2 * gap) / 2
+        for tag, w in zip(("micwin", "nextwin", "voicewin"), widths):
+            c.coords(tag, x, actions_y)
+            x += w + gap
+        for w, y in ((self.mic, actions_y), (self.next_btn, actions_y), (self.voice, actions_y),
+                     (self.field, field_y), (self.send, field_y)):
+            w.configure(bg=self.grad(y + 26 * s))
+            w.redraw() if isinstance(w, Pill) else self._draw_field()
+
+        # Captions grow upward from just above the buttons, so a long reply never covers them.
+        self.caption_bottom = actions_y - 34 * s
+        self.caption_x = cx
+        wrap = min(stage_w - 120 * s, 940 * s)
+        c.itemconfigure("you", width=wrap)
+        c.itemconfigure("caption", width=wrap)
+        self._place_captions()
+        top, bottom = m + 80 * s, actions_y - 250 * s
+        self.sphere_size = max(120, min(stage_w * 0.62, bottom - top))
+        self.sphere_c = (cx, top + (bottom - top) / 2 - 10 * s)
+        c.coords("status", cx, self.sphere_c[1] + self.sphere_size / 2.9 * 1.32)
+
+    def _place_captions(self) -> None:
+        c = self.c
+        if not hasattr(self, "caption_bottom"):
+            return
+        c.coords("caption", self.caption_x, self.caption_bottom)
+        box = c.bbox("caption") if c.itemcget("caption", "text") else None
+        c.coords("you", self.caption_x, (box[1] - 12 * self.s) if box else self.caption_bottom)
+
+    def _draw_field(self) -> None:
+        f, s = self.field, self.s
+        w, h = f.winfo_width(), f.winfo_height()
+        if w < 10:
+            return
+        f.delete("all")
+        focused = self.root.focus_get() is self.entry
+        pill(f, 2, 2, w - 2, h - 2, FIELD, outline=STATE_COLOURS["idle"] if focused else CARD_LINE,
+             width=2 if focused else 1)
+        f.create_window(26 * s, h / 2, window=self.entry, anchor="w", width=w - 52 * s)
+        if not hasattr(self, "hint"):  # hint sits on top of the entry (canvas text can't, windows cover it)
+            self.hint = tk.Label(f, text="Type a question about your week, then press Enter", bg=FIELD,
+                                 fg=MUTED, font=(self.f_head, 13), cursor="xterm", bd=0, padx=0)
+            self.hint.bind("<Button-1>", lambda e: self.entry.focus_set())
+        if self.entry.get():
+            self.hint.place_forget()
+        else:
+            self.hint.place(x=27 * s, y=h / 2, anchor="w")
+            self.hint.lift()
 
     def _voice_look(self) -> None:
         on = self.speak_on
         self.voice.update_look(text="Voice on" if on else "Voice off",
                                icon=lambda c, x, y, s, col: icon_speaker(c, x, y, s, col, on),
-                               fg=CREAM if on else MUTED)
-
-    def sync_placeholder(self) -> None:
-        if self.entry.get():
-            self.placeholder.place_forget()
-        else:
-            self.placeholder.place(x=19 * self.s, rely=0.5, anchor="w")
+                               fg=SNOW if on else MUTED)
 
     # ---------- UI thread ----------
 
@@ -299,19 +431,21 @@ class App:
             return
         if s.startswith("Bulbul (proactive):"):
             tag = "proactive"
-            self.show_caption(s.split(":", 1)[1].strip(), LAMP, label="Heads-up")
+            self.show_caption(s.split(":", 1)[1].strip(), STATE_COLOURS["speaking"], you="")
+            self.pulse_at = time.time()
         elif s.startswith("Bulbul:"):
             tag = "bulbul"
-            self.show_caption(s.split(":", 1)[1].strip(), CREAM)
+            self.show_caption(s.split(":", 1)[1].strip(), SNOW)
+            self.pulse_at = time.time()
         elif s.startswith("You"):
             tag = "you"
-            self.you_caption.configure(text=s.split(":", 1)[1].strip())
-            self.show_caption("", CREAM)
+            self.show_caption("", SNOW, you=s.split(":", 1)[1].strip())
         elif s.startswith("[tool]"):
             tag = "tool"
-        elif s.startswith("(error") or s.startswith("(startup error") or s.startswith("(scheduler error"):
+        elif s.startswith(("(error", "(startup error", "(scheduler error")):
             tag = "error"
-            self.show_caption("Something went wrong. The details are in the conversation on the right.", CORAL)
+            self.show_caption("Something went wrong. The details are in the conversation.",
+                              STATE_COLOURS["listening"])
         elif s.startswith("(didn't catch"):
             tag = "note"
             self.show_caption("I didn't catch that. Press Talk to Bulbul and try again.", SECOND)
@@ -322,11 +456,11 @@ class App:
         self.log.configure(state="disabled")
         self.log.see("end")
 
-    def show_caption(self, text: str, colour: str, label: str = "") -> None:
-        self.caption.configure(text=text, fg=colour)
-        self.label.configure(text=label)
-        if label:
-            self.you_caption.configure(text="")
+    def show_caption(self, text: str, colour: str, you: str | None = None, you_colour: str = SECOND) -> None:
+        self.c.itemconfigure("caption", text=text, fill=colour)
+        if you is not None:
+            self.c.itemconfigure("you", text=you, fill=you_colour)
+        self._place_captions()
 
     def tick(self) -> None:
         """Every ~33 ms: apply worker messages, then redraw the sphere."""
@@ -342,51 +476,81 @@ class App:
                     return
         except queue.Empty:
             pass
-        self.clock.configure(text=datetime.now(b.TZ).strftime("%a %d %b  %H:%M"))
+        self.c.itemconfigure("clock", text=datetime.now(b.TZ).strftime("%a %d %b  %H:%M"))
         self.draw_sphere()
-        self.root.after(33, self.tick)
+        self.root.after(40, self.tick)  # 25 fps keeps the UI thread free for typing and clicks
 
     def draw_sphere(self) -> None:
-        c, t = self.canvas, time.time() - self.t0
-        w, h = c.winfo_width(), c.winfo_height()
-        if w < 10 or h < 10:
+        if not hasattr(self, "sphere_c"):
             return
-        colour, word = STATES[self.state]
-        if self.state == "listening" and self.chunks:  # the sphere swells with your real voice level
-            rms = float(np.sqrt(np.mean(self.chunks[-1].astype(np.float64) ** 2)))
-            self.level = 0.6 * self.level + 0.4 * min(1.0, rms / 2500)
+        c, now = self.c, time.time()
+        t, dt = now - self.t0, now - self.last_t
+        self.last_t = now
+        target = STATE_COLOURS[self.state]
+        self.colour = blend(self.colour, target, 0.3)  # colour eases to the new state in about 0.3 s
+        if self.state == "listening" and self.chunks:
+            raw = min(1.0, float(np.sqrt(np.mean(self.chunks[-1].astype(np.float64) ** 2))) / 2500)
+        elif self.state == "speaking":
+            raw = b.speech_level()
         else:
-            self.level *= 0.85
-        speed, amp = {"speaking": (10.0, 0.045), "thinking": (2.4, 0.02),
-                      "listening": (4.0, 0.015)}.get(self.state, (1.3, 0.018))
-        wobble = math.sin(t * speed) + (0.5 * math.sin(t * speed * 2.7) if self.state == "speaking" else 0)
-        radius = min(w, h) * 0.30 * (1 + amp * wobble + 0.14 * self.level)
-        cx, cy = w / 2, h / 2 + 6 * self.s
-        c.delete("all")
-        for i in range(10, 0, -1):  # light the device gives off, fading into the stage
-            g = radius * (1 + i * 0.065)
-            c.create_oval(cx - g, cy - g, cx + g, cy + g, fill=blend(colour, STAGE, 0.80 + i * 0.019), outline="")
-        shadow, light = blend(colour, "#000000", 0.5), blend(colour, "#ffffff", 0.5)
-        hx, hy = cx - radius * 0.36, cy - radius * 0.40
-        steps = 30
-        for i in range(steps):  # shaded body: discs shrink toward an upper-left light source
-            k = i / (steps - 1)
-            rr = radius * (1 - 0.86 * k)
-            x, y = cx + (hx - cx) * k, cy + (hy - cy) * k
-            tint = blend(shadow, colour, min(1, k * 1.8)) if k < 0.55 else blend(colour, light, (k - 0.55) / 0.45)
-            c.create_oval(x - rr, y - rr, x + rr, y + rr, fill=tint, outline="")
-        if self.state == "thinking":
-            g = radius * 1.16
-            c.create_arc(cx - g, cy - g, cx + g, cy + g, start=-t * 200 % 360, extent=70, style="arc",
-                         outline=blend(colour, CREAM, 0.3), width=3 * self.s)
-        c.create_text(cx, cy + radius * 1.38, text=word, fill=blend(colour, CREAM, 0.35), font=(UI, 11))
+            raw = 0.0
+        self.level += (raw - self.level) * (0.45 if raw > self.level else 0.18)
+        pulse = max(pulse_value((now - self.pulse_at) * 30), 0.85 * self.level)
+        ring = (now - self.pulse_at) * 30 / 40
+        self.rot_y += dt * 0.32 * (2.6 if self.state == "thinking" else 1.0)
+
+        # Video motion: breathe 2.2% over 4.2 s, swell 7% on a pulse, per-point wobble.
+        scale = (1 + 0.022 * math.sin(t * math.pi * 2 / 4.2)) * (1 + 0.07 * pulse)
+        rot_x = 0.38 + 0.06 * math.sin(t * 0.5)
+        cyr, syr, cxr, sxr = math.cos(self.rot_y), math.sin(self.rot_y), math.cos(rot_x), math.sin(rot_x)
+        px, py, pz, ph = POINTS[:, 0], POINTS[:, 1], POINTS[:, 2], POINTS[:, 3]
+        r = scale * (1 + 0.03 * np.sin(t * 1.4 + ph) + 0.05 * pulse * np.sin(ph * 3))
+        x1 = px * cyr + pz * syr
+        z1 = -px * syr + pz * cyr
+        y2 = py * cxr - z1 * sxr
+        z2 = py * sxr + z1 * cxr
+        persp = SPHERE_PERSPECTIVE / (SPHERE_PERSPECTIVE - z2 * r)
+        unit = self.sphere_size / 2.9
+        ccx, ccy = self.sphere_c
+        sx, sy = ccx + x1 * r * persp * unit, ccy + y2 * r * persp * unit
+        depth = (z2 + 1) / 2
+        bg = self.grad(ccy)
+
+        glow = 0.22 + 0.18 * pulse  # radial glow, r = 1.45 units, as in the video
+        for k, item in enumerate(self.glow):
+            f = 1 - k / len(self.glow)
+            op = glow * (1 - f / 0.55 * 0.65) if f <= 0.55 else glow * 0.35 * (1 - (f - 0.55) / 0.45)
+            rr = 1.45 * f * unit
+            c.coords(item, ccx - rr, ccy - rr, ccx + rr, ccy + rr)
+            self._fill(item, blend(bg, self.colour, op))
+        if ring < 1:
+            rr = (1.02 + 0.36 * (1 - (1 - ring) ** 3)) * unit
+            c.coords(self.ring, ccx - rr, ccy - rr, ccx + rr, ccy + rr)
+            c.itemconfigure(self.ring, outline=blend(bg, self.colour, 0.55 * (1 - ring)), state="normal")
+        else:
+            c.itemconfigure(self.ring, state="hidden")
+        for item, (a, bb) in zip(self.lines, LINKS):
+            d = (depth[a] + depth[bb]) / 2
+            c.coords(item, sx[a], sy[a], sx[bb], sy[bb])
+            self._fill(item, blend(bg, self.colour, round((0.06 + d * d * 0.42 + 0.15 * pulse) * 20) / 20))
+        for i, item in enumerate(self.dots):
+            rad = (0.008 + 0.014 * depth[i]) * unit + 0.4
+            c.coords(item, sx[i] - rad, sy[i] - rad, sx[i] + rad, sy[i] + rad)
+            self._fill(item, blend(bg, self.colour, round((0.25 + 0.75 * depth[i]) * 20) / 20))
+        word = STATE_WORDS[self.state]
+        c.itemconfigure("status", text=word, fill=blend(self.colour, SNOW, 0.2))
+
+    def _fill(self, item: int, colour: str) -> None:
+        if self._fills.get(item) != colour:  # only touch Tk when the colour actually changed
+            self._fills[item] = colour
+            self.c.itemconfigure(item, fill=colour)
 
     def send_text(self) -> None:
         text = self.entry.get().strip()
         if not text:
             return
         self.entry.delete(0, "end")
-        self.sync_placeholder()
+        self._draw_field()
         sys.__stdout__.write(f"You: {text}\n")
         self.ui_queue.put(("line", f"You: {text}"))  # straight to the queue: the worker may be printing
         self.jobs.put(("text", text))
@@ -398,16 +562,13 @@ class App:
                                          callback=lambda data, frames, t, status: self.chunks.append(data.copy()))
             self.stream.start()
             self.state = "listening"
-            self.mic.update_look(text="Stop and send", icon=icon_stop, fill=CORAL, fg=INK,
-                                 hover=blend(CORAL, "#ffffff", 0.15))
-            self.show_caption("", CREAM)
-            self.you_caption.configure(text="")
+            self.mic.update_look(text="Stop and send", icon=icon_stop, fill=STATE_COLOURS["listening"])
+            self.show_caption("", SNOW, you="")
         else:
             self.stream.stop()
             self.stream.close()
             self.stream = None
-            self.mic.update_look(text="Talk to Bulbul", icon=icon_mic, fill=LAMP, fg=INK,
-                                 hover=blend(LAMP, "#ffffff", 0.15))
+            self.mic.update_look(text="Talk to Bulbul", icon=icon_mic, fill=STATE_COLOURS["idle"])
             self.state = "thinking"
             self.jobs.put(("audio", b.to_wav(self.chunks)))
 

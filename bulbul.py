@@ -512,10 +512,29 @@ def speak(tts_client: genai.Client, text: str) -> None:
         with wave.open(io.BytesIO(wav)) as w:
             pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).reshape(-1, w.getnchannels())
             rate = w.getframerate()
+        global SPEECH
+        step = max(1, rate // 30)  # loudness per 1/30 s, so the UI sphere can pulse with the voice
+        mono = pcm[: len(pcm) // step * step, 0].astype(np.float64).reshape(-1, step)
+        env = np.sqrt((mono ** 2).mean(axis=1))
+        SPEECH = (env / max(env.max(), 1.0), time.time())
         sd.play(pcm, rate)
         sd.wait()
     except Exception as err:
         print(f"(speech error: {err})")
+    finally:
+        SPEECH = None
+
+
+SPEECH = None  # (loudness envelope 0..1 at 30 per second, start time) while a reply is playing
+
+
+def speech_level() -> float:
+    """Loudness (0..1) of the reply being spoken right now; 0 when silent."""
+    s = SPEECH
+    if s is None:
+        return 0.0
+    i = int((time.time() - s[1]) * 30)
+    return float(s[0][i]) if 0 <= i < len(s[0]) else 0.0
 
 
 def record() -> bytes:

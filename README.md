@@ -35,7 +35,7 @@ Git ignores `credentials.json`, `token.json` and `.env`. Keep them out of commit
 
 ## Run
 
-The desktop window plays the sphere. A lit sphere sits centre stage: lamp amber when ready, coral while it listens (it swells with your voice), blue while it thinks, gold while it speaks. Bulbul's replies appear under it as large captions, and a side rail shows the whole conversation with every `[tool]` call. Below the sphere you get Talk to Bulbul, What's next?, a voice switch and a text box:
+The desktop window plays the sphere. Bulbul's sphere sits centre stage, with the same point-and-line mesh, rotation, breathing and pulse as in our video: teal when ready, red while it listens, amber while it thinks, violet while it speaks. It pulses with your voice while you talk and with its own voice while it answers. Bulbul's replies appear under it as large captions, and a side rail shows the whole conversation with every `[tool]` call. Below the sphere you get Talk to Bulbul, What's next?, a voice switch and a text box:
 
 ```powershell
 .\.venv\Scripts\python.exe bulbul_ui.py --speak         # desktop UI, spoken replies on
@@ -111,7 +111,7 @@ Other limits:
 - Gemini API (Google): chat, tool calling, transcription, text-to-speech
 - Google Calendar API (Google)
 
-The UI bundles the Fraunces typeface (SIL Open Font License, see `assets/fonts/OFL.txt`) and loads it for the app only, so you install nothing.
+The UI bundles the Space Grotesk and IBM Plex Mono typefaces (SIL Open Font License, see the `OFL-*.txt` files in `assets/fonts`) and loads them for the app only, so you install nothing.
 
 ## AI assistance
 
