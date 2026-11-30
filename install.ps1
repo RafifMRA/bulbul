@@ -24,10 +24,24 @@
     & "$dir\.venv\Scripts\python.exe" -m pip install --quiet --disable-pip-version-check -r "$dir\requirements.txt"
 
     Write-Host ""
+    if ([Environment]::GetEnvironmentVariable("GEMINI_API_KEY", "User")) {
+        Write-Host "GEMINI_API_KEY is already set, keeping it."
+    } else {
+        # Typed input stays hidden; the key is saved for your Windows user only and never printed.
+        $secure = Read-Host "Paste your Gemini API key (from Google AI Studio), or press Enter to skip" -AsSecureString
+        $key = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
+        if ($key.Trim()) {
+            [Environment]::SetEnvironmentVariable("GEMINI_API_KEY", $key.Trim(), "User")
+            $env:GEMINI_API_KEY = $key.Trim()
+            Write-Host "Saved GEMINI_API_KEY."
+        } else {
+            Write-Host "Skipped. Set it later with: setx GEMINI_API_KEY your-key"
+        }
+    }
+
+    Write-Host ""
     Write-Host "Bulbul is installed in $dir"
-    Write-Host "Before the first run:"
-    Write-Host "  1. Set your Gemini API key:  setx GEMINI_API_KEY your-key   (then open a new PowerShell)"
-    Write-Host "  2. Put your Google OAuth file in the folder as credentials.json (see README, Setup)"
+    Write-Host "Before the first run, put your Google OAuth file in the folder as credentials.json (see README, Setup)."
     Write-Host "Then run:"
     Write-Host "  cd $dir"
     Write-Host "  .\.venv\Scripts\python.exe bulbul_ui.py --speak"

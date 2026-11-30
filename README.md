@@ -22,7 +22,7 @@ Windows 10/11 with PowerShell and Python 3.12. `--listen` needs a microphone and
 
 ## Setup
 
-1. Install with one line in PowerShell (needs Python 3.12). It downloads Bulbul into a `bulbul` folder, creates a venv and installs the dependencies:
+1. Install with one line in PowerShell (needs Python 3.12). It downloads Bulbul into a `bulbul` folder, creates a venv, installs the dependencies, and asks you to paste your Gemini API key (step 2) unless it is already set:
    ```powershell
    irm https://raw.githubusercontent.com/RafifMRA/bulbul/main/install.ps1 | iex
    ```
