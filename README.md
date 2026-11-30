@@ -22,7 +22,7 @@ Windows 10/11 with PowerShell and Python 3.12. `--listen` needs a microphone and
 
 ## Setup
 
-1. Install with one line in PowerShell (needs Python 3.12). It downloads Bulbul into a `bulbul` folder, creates a venv, installs the dependencies, and asks you to paste your Gemini API key (step 2) unless it is already set:
+1. Install with one line in PowerShell (needs Python 3.12). It downloads Bulbul into a `bulbul` folder, creates a venv, installs the dependencies, asks you to paste your Gemini API key (step 2), and copies your Google OAuth file (step 3) in as `credentials.json`. It offers the newest `client_secret_*.json` from your Downloads folder, or you drag the file into the window. Do steps 2 and 3 first to finish in one go:
    ```powershell
    irm https://raw.githubusercontent.com/RafifMRA/bulbul/main/install.ps1 | iex
    ```
