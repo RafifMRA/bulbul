@@ -22,11 +22,11 @@ Windows 10/11 with PowerShell and Python 3.12. `--listen` needs a microphone and
 
 ## Setup
 
-1. Create a venv and install the dependencies:
+1. Install with one line in PowerShell (needs Python 3.12). It downloads Bulbul into a `bulbul` folder, creates a venv and installs the dependencies:
    ```powershell
-   py -3.12 -m venv .venv
-   .\.venv\Scripts\python.exe -m pip install google-genai google-api-python-client google-auth-oauthlib sounddevice numpy pyttsx3
+   irm https://raw.githubusercontent.com/RafifMRA/bulbul/main/install.ps1 | iex
    ```
+   To do it by hand instead: `py -3.12 -m venv .venv`, then `.\.venv\Scripts\python.exe -m pip install -r requirements.txt`.
 2. Get a Gemini API key from Google AI Studio (the free tier works) and set it as the user environment variable `GEMINI_API_KEY`.
 3. In Google Cloud, enable the Google Calendar API, create an OAuth client of type **Desktop app**, save it as `credentials.json` in this folder, and add your Google account as a test user.
 4. On the first run your browser opens a consent screen. Expect the warning "Google hasn't verified this app" in Testing mode. Bulbul saves the token to `token.json`.
