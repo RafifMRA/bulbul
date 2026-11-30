@@ -602,7 +602,8 @@ def nudge(client: genai.Client, tts_client: genai.Client | None) -> None:
         print("Bulbul (proactive): (nothing in the next 24 hours, no heads-up needed)")
         return
     prompt = (f"{now_line()}\nThe user's calendar for the next 24 hours:\n{json.dumps(events)}\n"
-              "Give one short spoken heads-up about the most important upcoming item.")
+              "Give one short spoken heads-up about the most important upcoming item. Keep it plain and warm, "
+              "with no jokes.")
     config = types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT)
     resp = call_with_fallback(list(CHAT_MODELS), "nudge", lambda model: client.models.generate_content(
         model=model, contents=prompt, config=config))
@@ -637,7 +638,8 @@ def scheduler_check(client: genai.Client, announced: set) -> str | None:
     log("scheduler", f"{len(items)} item(s) within {NUDGE_LEAD} min: " + ", ".join(i["title"] for i in items))
     shown = [{k: v for k, v in i.items() if k != "key"} for i in items]
     prompt = (f"{now_line()}\nThese start or are due within the next {NUDGE_LEAD} minutes:\n{json.dumps(shown)}\n"
-              "Give the user one short spoken heads-up about them, saying how long is left. Don't ask a question.")
+              "Give the user one short spoken heads-up about them, saying how long is left. Keep it plain and "
+              "warm, with no jokes, and don't ask a question.")
     config = types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT)
     resp = call_with_fallback(list(CHAT_MODELS), "nudge", lambda model: client.models.generate_content(
         model=model, contents=prompt, config=config))

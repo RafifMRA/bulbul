@@ -35,7 +35,7 @@ Git ignores `credentials.json`, `token.json` and `.env`. Keep them out of commit
 
 ## Run
 
-The desktop window plays the sphere. It shows an animated orb (teal when ready, red while listening, amber while thinking, violet while speaking), the conversation with every `[tool]` call, a text box, a mic button, a heads-up button and a switch for spoken replies:
+The desktop window plays the sphere. A lit sphere sits centre stage: lamp amber when ready, coral while it listens (it swells with your voice), blue while it thinks, gold while it speaks. Bulbul's replies appear under it as large captions, and a side rail shows the whole conversation with every `[tool]` call. Below the sphere you get Talk to Bulbul, What's next?, a voice switch and a text box:
 
 ```powershell
 .\.venv\Scripts\python.exe bulbul_ui.py --speak         # desktop UI, spoken replies on
@@ -110,6 +110,8 @@ Other limits:
 
 - Gemini API (Google): chat, tool calling, transcription, text-to-speech
 - Google Calendar API (Google)
+
+The UI bundles the Fraunces typeface (SIL Open Font License, see `assets/fonts/OFL.txt`) and loads it for the app only, so you install nothing.
 
 ## AI assistance
 
