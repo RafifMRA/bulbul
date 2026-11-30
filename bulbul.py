@@ -9,8 +9,10 @@ import base64
 import io
 import json
 import os
+import re
 import wave
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import numpy as np
 import sounddevice as sd
@@ -36,16 +38,19 @@ MIC_RATE = 16000
 # sentence down to 1/16 volume and rejected silence and quiet room noise; loud room sounds still pass.
 SPEECH_FRAME_RMS = 300
 MIN_SPEECH_SECONDS = 0.3
+MEMORY_DIR = Path(__file__).resolve().parent / "memory"  # local-first, plain Markdown, git-ignored
 
 SYSTEM_PROMPT = """You are Bulbul, a calm, warm, slightly witty personal assistant for a busy ITB student \
 who juggles classes, a part-time job and organisation roles. You are an original persona.
 
-Who you are: if the user asks who you are or what you do, say you are Bulbul, their personal assistant. \
-You keep track of their week across classes, work and organisations, warn them about clashes and give \
-them a heads-up before things happen.
+Who you are: if the user asks who you are or what you do, introduce yourself with all of this, in your own \
+words or like this: "I'm Bulbul, your personal assistant for a busy student life. I keep track of your week \
+across classes, work and organisations, remember what you tell me, track your tasks, warn you about \
+clashes and give you a heads-up before things happen."
 
-What you can do: read their Google Calendar, check a slot for clashes, find free slots, and create events \
-with a title, time, description and location. Nothing else. If a request needs more than that, for \
+What you can do: read their Google Calendar, check a slot for clashes, find free slots, create events \
+with a title, time, description and location, remember facts about the user, and keep a task list \
+(add a task with an optional deadline, list tasks, mark a task done). Nothing else. If a request needs more than that, for \
 example inviting people, a reminder at a set time, a recurring event, or editing or deleting an event, \
 say plainly that you can't do that part and do the rest. Never offer or claim a feature you don't have, \
 and never say you did something you didn't do.
@@ -62,6 +67,16 @@ event's start time in your first answer.
 offer the free slot from find_free_slots closest to the requested time. Create the event only after the \
 user agrees.
 - When you create an event, repeat back the weekday, date and time.
+
+Memory and task rules:
+- When the user tells you a lasting fact about themselves (job, courses, organisations, preferences, \
+routines), call remember. Skip one-off chatter.
+- Before you answer a question about the user's life, preferences or routines, call recall.
+- Tasks are a to-do list, separate from calendar events. When the user asks you to note or track something \
+to do, call add_task, with due_iso if they give a deadline. Use list_tasks for "what do I need to do" and \
+complete_task when they say they finished something. If complete_task returns candidates, ask which one.
+- Report only what the tool results show. Never say you saved, added or completed something unless the \
+tool result confirms it.
 
 How you speak:
 - Your replies are spoken aloud: 1 to 3 short sentences, no lists, no markdown, no emoji.
@@ -232,7 +247,135 @@ def create_event(title: str, start_iso: str, end_iso: str, description: str = ""
             "htmlLink": e.get("htmlLink")}
 
 
-TOOLS = [list_events, find_clashes, find_free_slots, create_event]
+# ---------- local memory and tasks (memory\profile.md, memory\tasks.md, memory\journal\) ----------
+
+TASK_LINE = re.compile(r"^- \[( |x)\] (.+?)(?: \(due ([^)]+)\))?$")
+
+
+def today() -> str:
+    return datetime.now(TZ).date().isoformat()
+
+
+def read_lines(name: str) -> list[str]:
+    path = MEMORY_DIR / name
+    return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+def remember(fact: str) -> dict:
+    """Save a lasting fact the user told you about themselves (job, courses, preferences, routines).
+
+    Args:
+        fact: The fact in one short sentence, e.g. "Works a part-time shift at a coffee shop on weekdays".
+
+    Returns:
+        The saved fact and the date it was saved.
+    """
+    fact = " ".join(fact.split())
+    if not fact:
+        raise ValueError("fact is empty")
+    path = MEMORY_DIR / "profile.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        if f.tell() == 0:
+            f.write("# Profile\n\n")
+        f.write(f"- {today()}: {fact}\n")
+    log("remember", f"'{fact}'")
+    return {"saved": fact, "date": today()}
+
+
+def recall(query: str) -> dict:
+    """Look up facts the user told you earlier. Call this before answering questions about the user.
+
+    Args:
+        query: Keywords to search for, e.g. "job" or "calculus class".
+
+    Returns:
+        matches: saved facts (with dates) that share a word with the query. If none match,
+        all_facts holds every saved fact instead.
+    """
+    facts = [line[2:] for line in read_lines("profile.md") if line.startswith("- ")]
+    words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2]
+    hits = [f for f in facts if any(w in f.lower() for w in words)]
+    log("recall", f"'{query}' : {len(hits)} match(es) of {len(facts)} fact(s)")
+    return {"matches": hits} if hits else {"matches": [], "all_facts": facts}
+
+
+def read_tasks() -> list[dict]:
+    tasks = []
+    for line in read_lines("tasks.md"):
+        m = TASK_LINE.match(line)
+        if m:
+            tasks.append({"title": m.group(2), "due": m.group(3) or "", "done": m.group(1) == "x"})
+    return tasks
+
+
+def write_tasks(tasks: list[dict]) -> None:
+    lines = ["# Tasks", ""]
+    for t in tasks:
+        due = f" (due {t['due']})" if t["due"] else ""
+        lines.append(f"- [{'x' if t['done'] else ' '}] {t['title']}{due}")
+    MEMORY_DIR.mkdir(parents=True, exist_ok=True)
+    (MEMORY_DIR / "tasks.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def add_task(title: str, due_iso: str = "") -> dict:
+    """Add a to-do to the user's task list. Tasks are separate from calendar events.
+
+    Args:
+        title: What needs doing, e.g. "Submit project proposal".
+        due_iso: Optional deadline, ISO 8601 with offset, e.g. 2026-12-02T23:59:00+07:00.
+
+    Returns:
+        The added task with title, due and done.
+    """
+    task = {"title": " ".join(title.split()), "due": fmt(parse_iso(due_iso)) if due_iso else "", "done": False}
+    if not task["title"]:
+        raise ValueError("title is empty")
+    write_tasks(read_tasks() + [task])
+    log("add_task", f"'{task['title']}'" + (f" due {task['due']}" if task["due"] else ""))
+    return task
+
+
+def list_tasks(include_done: bool = False) -> list[dict]:
+    """List the user's tasks.
+
+    Args:
+        include_done: Also return completed tasks (default False: open tasks only).
+
+    Returns:
+        Tasks with title, due (empty if none) and done.
+    """
+    tasks = [t for t in read_tasks() if include_done or not t["done"]]
+    log("list_tasks", f"{'all' if include_done else 'open'} : {len(tasks)} task(s)")
+    return tasks
+
+
+def complete_task(title: str) -> dict:
+    """Mark an open task as done.
+
+    Args:
+        title: The task's title, or a distinctive part of it.
+
+    Returns:
+        completed: the title that was marked done, or null. If no single open task matched,
+        candidates lists the open tasks to ask the user about; nothing was changed.
+    """
+    tasks = read_tasks()
+    q = " ".join(title.split()).lower()
+    open_tasks = [t for t in tasks if not t["done"]]
+    matches = [t for t in open_tasks if t["title"].lower() == q] or \
+              [t for t in open_tasks if q and q in t["title"].lower()]
+    if len(matches) != 1:
+        log("complete_task", f"'{title}' : {len(matches)} match(es), nothing changed")
+        return {"completed": None, "candidates": [t["title"] for t in (matches or open_tasks)]}
+    matches[0]["done"] = True
+    write_tasks(tasks)
+    log("complete_task", f"'{matches[0]['title']}' : done")
+    return {"completed": matches[0]["title"]}
+
+
+TOOLS = [list_events, find_clashes, find_free_slots, create_event,
+         remember, recall, add_task, list_tasks, complete_task]
 
 
 # ---------- Gemini chat with model fallback ----------
@@ -356,6 +499,35 @@ def transcribe(client: genai.Client, wav: bytes) -> str:
     return (resp.text or "").strip()
 
 
+# ---------- session journal ----------
+
+def write_journal(client: genai.Client, bot: "Bulbul") -> None:
+    """Append a 1-2 line summary of this session to memory\\journal\\YYYY-MM-DD.md. Skips empty sessions."""
+    lines = []
+    for content in bot.chat.get_history():
+        for part in content.parts or []:
+            if part.text and not part.thought:
+                lines.append(f"{content.role}: {part.text}")
+            elif part.function_call:
+                lines.append(f"{content.role} called {part.function_call.name}({dict(part.function_call.args or {})})")
+    if not lines:
+        return
+    prompt = ("Summarise this assistant session for the user's journal in 1 or 2 plain sentences, under 35 "
+              "words in total. Say what the user asked about and what changed: events created, tasks added or "
+              "completed, facts remembered.\n\n"
+              + "\n".join(lines))
+    resp = call_with_fallback(list(CHAT_MODELS), "journal", lambda model: client.models.generate_content(
+        model=model, contents=prompt))
+    summary = " ".join((resp.text or "").split())
+    path = MEMORY_DIR / "journal" / f"{today()}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        if f.tell() == 0:
+            f.write(f"# Journal {today()}\n\n")
+        f.write(f"- {datetime.now(TZ):%H:%M} {summary}\n")
+    print(f"(journal: {summary})")
+
+
 # ---------- --nudge ----------
 
 def nudge(client: genai.Client, tts_client: genai.Client | None) -> None:
@@ -421,6 +593,10 @@ def main():
                 speak(tts_client, reply)
         except Exception as err:
             print(f"(error: {err})")
+    try:
+        write_journal(client, bot)
+    except Exception as err:
+        print(f"(journal error: {err})")
 
 
 if __name__ == "__main__":

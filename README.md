@@ -7,6 +7,9 @@ Bulbul is a voice-first AI second brain for ITB students who juggle classes, par
 - **Schedule questions.** Ask "What do I have tomorrow?" and Bulbul answers from your calendar with each event's start time. It never invents events.
 - **Planning without clashes.** Ask Bulbul to schedule something and it checks the slot first. If the slot clashes, Bulbul names the clash and offers the free slot closest to the time you asked for. It books the event only after you agree, with an optional location, and repeats back the weekday, date and time.
 - **Honest limits.** If you ask for something it can't do, such as inviting people, Bulbul says so and does the rest. It won't do your assignments. It offers to block time, find a free slot or suggest a first step.
+- **Memory.** Tell Bulbul a fact about yourself ("I work as a barista near Dago") and it saves it. Ask later, even after a restart, and it looks the fact up.
+- **Tasks.** Bulbul keeps a to-do list with optional deadlines. You add tasks, ask what's left, and say when you finish one.
+- **Session journal.** When you quit, Bulbul writes a one- or two-sentence summary of the session to a dated journal file.
 - **Voice.** `--listen` records push-to-talk audio and transcribes it, and the screen shows `You (heard): ...` before Bulbul answers. `--speak` reads every reply aloud.
 - **Proactive heads-up.** `--nudge` checks the next 24 hours and gives one short heads-up about the most important item.
 - **Visible tool calls.** Every calendar action prints a `[tool] ...` line, so you can see Bulbul call the real API.
@@ -39,6 +42,16 @@ Git ignores `credentials.json`, `token.json` and `.env`. Keep them out of commit
 
 Type `exit` to quit. In `--listen` mode you can still type a message instead of pressing Enter.
 
+## Local memory
+
+Bulbul keeps memory on your laptop as plain Markdown in the `memory` folder, which git ignores:
+
+- `memory\profile.md`: facts you told Bulbul, one dated bullet each
+- `memory\tasks.md`: your tasks as Markdown checkboxes, with deadlines
+- `memory\journal\YYYY-MM-DD.md`: one summary line per session
+
+You can open, edit or delete these files yourself. Delete the folder to make Bulbul forget everything.
+
 Optional environment variables: `BULBUL_MODEL` sets the chat model (default `gemini-3.8-flash`), `BULBUL_TTS_MODEL` the speech model (default `gemini-3.8-flash-tts`), and `BULBUL_VOICE` the voice (default `Charon`).
 
 ## What is real and what is simulated
@@ -62,7 +75,10 @@ Bulbul can't:
 - read or write any calendar except your primary one
 - use a time zone other than Asia/Jakarta (UTC+07:00)
 - consider all-day events when it checks clashes and free slots (it ignores them)
-- remember anything after you close the program
+- remind you about task deadlines, or put tasks on your calendar (tasks live in `memory\tasks.md` only)
+- edit or delete a saved fact or task by voice (edit the Markdown files instead)
+- find a fact by meaning: `recall` matches keywords, so "Where do I work?" finds "barista" only through a shared word or because Bulbul gets the full list when nothing matches
+- encrypt or sync your memory (it stays as plain files on one laptop)
 - listen for a wake word or listen continuously (push-to-talk only)
 - write your assignments, homework or exam answers (by design)
 
