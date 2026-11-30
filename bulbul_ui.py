@@ -232,6 +232,8 @@ class App:
         self.level = 0.0                 # smoothed voice level (mic while listening, reply while speaking)
         self.pulse_at = -1e9             # time of the last single pulse (reply or heads-up)
         self.colour = STATE_COLOURS["starting"]
+        self.you_text = ""  # the "You: ..." caption line
+        self.caption_text = "Ask about your week, or press Talk to Bulbul."  # Bulbul's caption, uncut
         self.rot_y, self.last_t = 0.0, time.time()
         self.t0 = time.time()
         self.s = max(1.0, root.winfo_fpixels("1i") / 96)  # pixel scale on high-DPI screens
@@ -264,10 +266,10 @@ class App:
                       anchor="nw", tags="tagline")
         c.create_text(0, 0, text="", fill=SECOND, font=(self.f_mono, 11), anchor="ne", tags="clock")
         c.create_text(0, 0, text="", fill=SECOND, font=(self.f_mono_med, 11), anchor="n", tags="status")
-        c.create_text(0, 0, text="", fill=SECOND, font=(self.f_head, 15), anchor="s", justify="center",
+        c.create_text(0, 0, text="", fill=SECOND, font=(self.f_head, 14), anchor="n", justify="center",
                       tags="you")
         c.create_text(0, 0, text="Ask about your week, or press Talk to Bulbul.", fill=SECOND,
-                      font=(self.f_head_med, 22), anchor="s", justify="center", tags="caption")
+                      font=(self.f_head_med, 22), anchor="n", justify="center", tags="caption")
 
         # Conversation card (rail) with the full log and every tool call as proof.
         self.log = tk.Text(c, bg=CARD, fg=SNOW, relief="flat", wrap="word", padx=4, pady=4, height=1,
@@ -377,25 +379,58 @@ class App:
             w.configure(bg=self.grad(y + 26 * s))
             w.redraw() if isinstance(w, Pill) else self._draw_field()
 
-        # Captions grow upward from just above the buttons, so a long reply never covers them.
-        self.caption_bottom = actions_y - 34 * s
-        self.caption_x = cx
-        wrap = min(stage_w - 120 * s, 940 * s)
-        c.itemconfigure("you", width=wrap)
-        c.itemconfigure("caption", width=wrap)
+        # Left panel: the sphere in its own fixed area at the top, the state label right under it,
+        # and the captions in a separate area below that ends above the buttons. The areas never overlap.
+        self.caption_x, self.caption_w = cx, min(stage_w - 80 * s, 1000 * s)
+        self.caption_bottom = actions_y - 28 * s
+        top, label_h, gap, caption_min = m + 80 * s, 30 * s, 18 * s, 200 * s
+        self.sphere_size = max(120, min(stage_w * 0.6, self.caption_bottom - top - label_h - gap - caption_min))
+        self.sphere_c = (cx, top + self.sphere_size / 2)  # glow edge (1.45 units) = the area's edge
+        label_y = top + self.sphere_size + 4 * s
+        c.coords("status", cx, label_y)
+        self.caption_top = label_y + label_h + gap
+        c.itemconfigure("caption", width=self.caption_w)
         self._place_captions()
-        top, bottom = m + 80 * s, actions_y - 250 * s
-        self.sphere_size = max(120, min(stage_w * 0.62, bottom - top))
-        self.sphere_c = (cx, top + (bottom - top) / 2 - 10 * s)
-        c.coords("status", cx, self.sphere_c[1] + self.sphere_size / 2.9 * 1.32)
 
     def _place_captions(self) -> None:
-        c = self.c
-        if not hasattr(self, "caption_bottom"):
+        """'You: ...' as one smaller line, then Bulbul's reply at the largest size (22 down to 10 pt)
+        that fits in at most 4 lines and ends above the buttons. If even 10 pt can't, the caption is cut
+        at a word with an ellipsis (the full reply is always in the conversation panel)."""
+        if not hasattr(self, "caption_top"):
             return
-        c.coords("caption", self.caption_x, self.caption_bottom)
-        box = c.bbox("caption") if c.itemcget("caption", "text") else None
-        c.coords("you", self.caption_x, (box[1] - 12 * self.s) if box else self.caption_bottom)
+        c, s = self.c, self.s
+
+        def place_you(size: int) -> None:  # one line, cut with an ellipsis; the reply goes under it
+            measure = tkfont.Font(family=self.f_head, size=size)
+            you = self.you_text
+            if you and measure.measure(you) > self.caption_w:
+                while you and measure.measure(you + "…") > self.caption_w:
+                    you = you[:-1]
+                you = you.rstrip() + "…"
+            c.itemconfigure("you", text=you, font=(self.f_head, size))
+            c.coords("you", self.caption_x, self.caption_top)
+            y = self.caption_top + (measure.metrics("linespace") + 10 * s if you else 0)
+            c.coords("caption", self.caption_x, y)
+
+        def fits(size: int) -> bool:
+            c.itemconfigure("caption", font=(self.f_head_med, size))
+            box = c.bbox("caption")
+            if not box:
+                return True
+            line = tkfont.Font(family=self.f_head_med, size=size).metrics("linespace")
+            return round((box[3] - box[1]) / line) <= 4 and box[3] <= self.caption_bottom
+
+        place_you(14)  # largest "You" line first, so the reply size found below also fits with a smaller one
+        c.itemconfigure("caption", text=self.caption_text)
+        size = next((size for size in range(22, 9, -1) if fits(size)), None)
+        if size is None:
+            size, words = 10, self.caption_text.split()
+            while len(words) > 1:
+                words.pop()
+                c.itemconfigure("caption", text=" ".join(words).rstrip(",.;:") + "…")
+                if fits(10):
+                    break
+        place_you(max(9, min(14, size - 3)))  # "You" stays smaller than the reply; moving it up only frees room
 
     def _draw_field(self) -> None:
         f, s = self.field, self.s
@@ -439,7 +474,7 @@ class App:
             self.pulse_at = time.time()
         elif s.startswith("You"):
             tag = "you"
-            self.show_caption("", SNOW, you=s.split(":", 1)[1].strip())
+            self.show_caption("", SNOW, you="You: " + s.split(":", 1)[1].strip())
         elif s.startswith("[tool]"):
             tag = "tool"
         elif s.startswith(("(error", "(startup error", "(scheduler error")):
@@ -457,9 +492,11 @@ class App:
         self.log.see("end")
 
     def show_caption(self, text: str, colour: str, you: str | None = None, you_colour: str = SECOND) -> None:
-        self.c.itemconfigure("caption", text=text, fill=colour)
+        self.caption_text = text
+        self.c.itemconfigure("caption", fill=colour)
         if you is not None:
-            self.c.itemconfigure("you", text=you, fill=you_colour)
+            self.you_text = you
+            self.c.itemconfigure("you", fill=you_colour)
         self._place_captions()
 
     def tick(self) -> None:
