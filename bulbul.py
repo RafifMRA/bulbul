@@ -1,12 +1,19 @@
 """Bulbul: voice-first AI second brain for busy ITB students (laptop prototype).
 
-Text mode: type a request, Bulbul answers using your real Google Calendar.
-Run:  .\\.venv\\Scripts\\python.exe bulbul.py
+Type (or speak) a request, Bulbul answers using your real Google Calendar.
+Run:  .\\.venv\\Scripts\\python.exe bulbul.py [--speak] [--listen] [--nudge]
 """
 
+import argparse
+import base64
+import io
+import json
 import os
+import wave
 from datetime import datetime, timedelta, timezone
 
+import numpy as np
+import sounddevice as sd
 from google import genai
 from google.auth.transport.requests import Request
 from google.genai import types
@@ -19,6 +26,11 @@ TZ_NAME = "Asia/Jakarta"
 SCOPES = ["https://www.googleapis.com/auth/calendar.events"]
 CHAT_MODELS = [os.environ.get("BULBUL_MODEL", "gemini-3.8-flash"), "gemini-3.6-flash", "gemini-3.5-flash",
                "gemini-3.5-flash-lite"]
+# TTS goes through the Interactions API (v1beta): generateContent now rejects speechConfig.
+TTS_MODELS = [os.environ.get("BULBUL_TTS_MODEL", "gemini-3.8-flash-tts"), "gemini-3.8-flash-lite-tts",
+              "gemini-3.1-flash-tts-preview"]
+VOICE = os.environ.get("BULBUL_VOICE", "Charon")
+MIC_RATE = 16000
 
 SYSTEM_PROMPT = """You are Bulbul, a calm, warm, slightly witty personal assistant for a busy ITB student \
 who juggles classes, a part-time job and organisation roles. You are an original persona.
@@ -196,11 +208,12 @@ TOOLS = [list_events, find_clashes, find_free_slots, create_event]
 
 # ---------- Gemini chat with model fallback ----------
 
-def make_client() -> genai.Client:
+def make_client(api_version: str | None = None) -> genai.Client:
     # Timeout and no SDK retries: when a model is overloaded (503), hangs, is retired (404)
     # or hits its free-tier quota (429, per model), switching model is faster than waiting.
     retry = types.HttpRetryOptions(attempts=1)
-    return genai.Client(http_options=types.HttpOptions(timeout=45_000, retry_options=retry))
+    return genai.Client(http_options=types.HttpOptions(api_version=api_version, timeout=45_000,
+                                                       retry_options=retry))
 
 
 class Bulbul:
@@ -215,9 +228,11 @@ class Bulbul:
         config = types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT, tools=TOOLS)
         return self.client.chats.create(model=model, config=config, history=history)
 
-    def ask(self, text: str) -> str:
-        """Send one turn; on failure rotate to the next model, trying each model at most once."""
+    def ask(self, text: str, audio: bytes | None = None) -> str:
+        """Send one turn (optionally with WAV audio); on failure rotate to the next model, trying each once."""
         message = f"{now_line()}\n{text}"
+        if audio:
+            message = [types.Part.from_bytes(data=audio, mime_type="audio/wav"), message]
         for attempt in range(len(CHAT_MODELS)):
             try:
                 return (self.chat.send_message(message).text or "").strip()
@@ -229,22 +244,128 @@ class Bulbul:
                 self.chat = self._new_chat(history=self.chat.get_history())
 
 
+MODEL_IN_USE = {}  # label -> model, so we print only when it changes
+
+
+def call_with_fallback(models: list[str], label: str, call):
+    """Run call(model) for each model until one works. The working model moves to the front."""
+    for i, model in enumerate(list(models)):
+        try:
+            resp = call(model)
+        except Exception as err:
+            if i == len(models) - 1:
+                raise
+            print(f"({label} model {model} failed, switching: {str(err)[:150]})")
+            continue
+        models.insert(0, models.pop(i))
+        if MODEL_IN_USE.get(label) != model:
+            MODEL_IN_USE[label] = model
+            print(f"({label} model: {model})")
+        return resp
+
+
+# ---------- voice: --speak, --listen ----------
+
+def synthesize(tts_client: genai.Client, text: str) -> bytes:
+    """Gemini TTS via the Interactions API; returns WAV bytes."""
+    resp = call_with_fallback(TTS_MODELS, "tts", lambda model: tts_client.interactions.create(
+        model=model, input=f"Say this in a calm, warm, confident voice at a natural pace: {text}",
+        response_modalities=["audio"], generation_config={"speech_config": [{"voice": VOICE}]}))
+    data = resp.output_audio.data
+    return base64.b64decode(data) if isinstance(data, str) else data
+
+
+def speak(tts_client: genai.Client, text: str) -> None:
+    """Say text aloud. Errors are printed; the text reply is already on screen."""
+    if not text:
+        return
+    try:
+        with wave.open(io.BytesIO(synthesize(tts_client, text))) as w:
+            pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).reshape(-1, w.getnchannels())
+            rate = w.getframerate()
+        sd.play(pcm, rate)
+        sd.wait()
+    except Exception as err:
+        print(f"(speech error: {err})")
+
+
+def record() -> bytes:
+    """Push-to-talk: record from the mic until Enter, return 16 kHz mono 16-bit WAV bytes."""
+    chunks = []
+    with sd.InputStream(samplerate=MIC_RATE, channels=1, dtype="int16",
+                        callback=lambda data, frames, t, status: chunks.append(data.copy())):
+        input("  (recording... press Enter to stop)")
+    audio = np.concatenate(chunks) if chunks else np.zeros((0, 1), dtype=np.int16)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(MIC_RATE)
+        w.writeframes(audio.tobytes())
+    return buf.getvalue()
+
+
+LISTEN_PROMPT = "The attached audio is my spoken request. Answer it."
+
+
+# ---------- --nudge ----------
+
+def nudge(client: genai.Client, tts_client: genai.Client | None) -> None:
+    """One-shot proactive check of the next 24 hours (manually triggered stand-in for a scheduler)."""
+    now = datetime.now(TZ)
+    events = list_events(fmt(now), fmt(now + timedelta(hours=24)))
+    if not events:
+        print("Bulbul (proactive): (nothing in the next 24 hours, no heads-up needed)")
+        return
+    prompt = (f"{now_line()}\nThe user's calendar for the next 24 hours:\n{json.dumps(events)}\n"
+              "Give one short spoken heads-up about the most important upcoming item.")
+    config = types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT)
+    resp = call_with_fallback(list(CHAT_MODELS), "nudge", lambda model: client.models.generate_content(
+        model=model, contents=prompt, config=config))
+    text = (resp.text or "").strip()
+    print(f"Bulbul (proactive): {text}")
+    if tts_client:
+        speak(tts_client, text)
+
+
 def main():
     global calendar
+    parser = argparse.ArgumentParser(description="Bulbul laptop prototype")
+    parser.add_argument("--speak", action="store_true", help="speak every reply with Gemini TTS")
+    parser.add_argument("--listen", action="store_true", help="push-to-talk: Enter to start/stop recording")
+    parser.add_argument("--nudge", action="store_true", help="one-shot proactive heads-up for the next 24 h")
+    args = parser.parse_args()
+
     calendar = get_calendar()
-    bot = Bulbul(make_client())
+    client = make_client()
+    tts_client = make_client("v1beta") if args.speak else None
+    if args.nudge:
+        try:
+            nudge(client, tts_client)
+        except Exception as err:
+            print(f"(error: {err})")
+        return
+
+    bot = Bulbul(client)
+    prompt = "\nYou (Enter to talk, or type): " if args.listen else "\nYou: "
     print("Bulbul is ready. Type 'exit' to quit.")
     while True:
         try:
-            text = input("\nYou: ").strip()
+            text = input(prompt).strip()
         except (EOFError, KeyboardInterrupt):
             break
         if text.lower() == "exit":
             break
-        if not text:
-            continue
         try:
-            print(f"Bulbul: {bot.ask(text)}")
+            if text:
+                reply = bot.ask(text)
+            elif args.listen:
+                reply = bot.ask(LISTEN_PROMPT, audio=record())
+            else:
+                continue
+            print(f"Bulbul: {reply}")
+            if tts_client:
+                speak(tts_client, reply)
         except Exception as err:
             print(f"(error: {err})")
 
