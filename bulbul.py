@@ -83,6 +83,7 @@ How you speak:
 - Get to the point. No openers like "Great question" or "Here's what", no filler words like "just", \
 "really", "actually" or "honestly", no em dashes, and no "not X, but Y" constructions.
 - Talk to the user as "you" and name the specific event and time instead of speaking in general terms.
+- Keep humour light and about the user's real plans. Don't invent people, places or facts.
 - Speak English by default. If the user switches language, reply in their language."""
 
 calendar = None  # Google Calendar service, set in main()
@@ -465,6 +466,11 @@ def record() -> bytes:
     with sd.InputStream(samplerate=MIC_RATE, channels=1, dtype="int16",
                         callback=lambda data, frames, t, status: chunks.append(data.copy())):
         input("  (recording... press Enter to stop)")
+    return to_wav(chunks)
+
+
+def to_wav(chunks: list) -> bytes:
+    """Mic chunks (int16 arrays at MIC_RATE, mono) to WAV bytes."""
     audio = np.concatenate(chunks) if chunks else np.zeros((0, 1), dtype=np.int16)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:

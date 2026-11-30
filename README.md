@@ -12,6 +12,7 @@ Bulbul is a voice-first AI second brain for ITB students who juggle classes, par
 - **Session journal.** When you quit, Bulbul writes a one- or two-sentence summary of the session to a dated journal file.
 - **Voice.** `--listen` records push-to-talk audio and transcribes it, and the screen shows `You (heard): ...` before Bulbul answers. `--speak` reads every reply aloud.
 - **Proactive heads-up.** `--nudge` checks the next 24 hours and gives one short heads-up about the most important item.
+- **Desktop UI.** `bulbul_ui.py` opens a full-screen window with an animated sphere that shows when Bulbul listens, thinks and speaks.
 - **Visible tool calls.** Every calendar action prints a `[tool] ...` line, so you can see Bulbul call the real API.
 
 ## Supported OS
@@ -32,6 +33,16 @@ Windows 10/11 with PowerShell and Python 3.12. `--listen` needs a microphone and
 Git ignores `credentials.json`, `token.json` and `.env`. Keep them out of commits.
 
 ## Run
+
+The desktop window plays the sphere. It shows an animated orb (teal when ready, red while listening, amber while thinking, violet while speaking), the conversation with every `[tool]` call, a text box, a mic button, a heads-up button and a switch for spoken replies:
+
+```powershell
+.\.venv\Scripts\python.exe bulbul_ui.py --speak         # desktop UI, spoken replies on
+```
+
+Click the mic, talk, and click it again to send. Close the window to end the session, and Bulbul writes the day's journal line.
+
+The terminal version runs the same assistant:
 
 ```powershell
 .\.venv\Scripts\python.exe bulbul.py                    # type in, text out
