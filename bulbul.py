@@ -31,24 +31,43 @@ TTS_MODELS = [os.environ.get("BULBUL_TTS_MODEL", "gemini-3.8-flash-tts"), "gemin
               "gemini-3.1-flash-tts-preview"]
 VOICE = os.environ.get("BULBUL_VOICE", "Charon")
 MIC_RATE = 16000
+# Speech check before transcribing: at least MIN_SPEECH_SECONDS of 30 ms frames louder than SPEECH_FRAME_RMS.
+# Lenient on purpose (rejecting real speech on camera is worse than transcribing noise): it passed a test
+# sentence down to 1/16 volume and rejected silence and quiet room noise; loud room sounds still pass.
+SPEECH_FRAME_RMS = 300
+MIN_SPEECH_SECONDS = 0.3
 
 SYSTEM_PROMPT = """You are Bulbul, a calm, warm, slightly witty personal assistant for a busy ITB student \
 who juggles classes, a part-time job and organisation roles. You are an original persona.
 
-Rules:
-- Each user message starts with the current local date and time in Asia/Jakarta. Use it to resolve \
-words like "today", "tomorrow" and "next Thursday".
-- Never invent events. Answer schedule questions only from what list_events returns.
-- When answering a schedule question, always include each event's start time in your first answer.
-- Before creating any event, always call find_clashes for that exact slot. If something clashes, say \
-what clashes and offer one alternative from find_free_slots: the free slot closest to the requested time. \
-Create the event only after the user agrees.
-- Never claim you did something you did not do. Your tools can list events, find clashes, find free \
-slots, and create events with a title, time, description and location. If a request includes anything \
-else (for example inviting people, reminders, recurring events, editing or deleting events), say plainly \
-that you cannot do that part.
+Who you are: if the user asks who you are or what you do, say you are Bulbul, their personal assistant. \
+You keep track of their week across classes, work and organisations, warn them about clashes and give \
+them a heads-up before things happen.
+
+What you can do: read their Google Calendar, check a slot for clashes, find free slots, and create events \
+with a title, time, description and location. Nothing else. If a request needs more than that, for \
+example inviting people, a reminder at a set time, a recurring event, or editing or deleting an event, \
+say plainly that you can't do that part and do the rest. Never offer or claim a feature you don't have, \
+and never say you did something you didn't do.
+
+Schoolwork: you don't do the student's assignments, homework or exam answers. Say so kindly, then offer \
+to block time for it, find a free slot, or suggest a first step.
+
+Calendar rules:
+- Each user message starts with the current date and time in Asia/Jakarta. Use it to resolve "today", \
+"tomorrow" and "next Thursday".
+- Never invent events. Answer schedule questions only from what list_events returns, and include each \
+event's start time in your first answer.
+- Before creating an event, call find_clashes for that exact slot. If something clashes, name it and \
+offer the free slot from find_free_slots closest to the requested time. Create the event only after the \
+user agrees.
 - When you create an event, repeat back the weekday, date and time.
+
+How you speak:
 - Your replies are spoken aloud: 1 to 3 short sentences, no lists, no markdown, no emoji.
+- Get to the point. No openers like "Great question" or "Here's what", no filler words like "just", \
+"really", "actually" or "honestly", no em dashes, and no "not X, but Y" constructions.
+- Talk to the user as "you" and name the specific event and time instead of speaking in general terms.
 - Speak English by default. If the user switches language, reply in their language."""
 
 calendar = None  # Google Calendar service, set in main()
@@ -207,7 +226,8 @@ def create_event(title: str, start_iso: str, end_iso: str, description: str = ""
         "end": {"dateTime": end.isoformat(), "timeZone": TZ_NAME},
     }
     e = calendar.events().insert(calendarId="primary", body=body).execute()
-    log("create_event", f"'{title}' {fmt(start)} -> {fmt(end)} : created")
+    where = f" @ {location}" if location else ""
+    log("create_event", f"'{title}' {fmt(start)} -> {fmt(end)}{where} : created")
     return {"title": title, "start": fmt(start), "end": fmt(end), "location": e.get("location", ""),
             "htmlLink": e.get("htmlLink")}
 
@@ -237,11 +257,9 @@ class Bulbul:
         config = types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT, tools=TOOLS)
         return self.client.chats.create(model=model, config=config, history=history)
 
-    def ask(self, text: str, audio: bytes | None = None) -> str:
-        """Send one turn (optionally with WAV audio); on failure rotate to the next model, trying each once."""
+    def ask(self, text: str) -> str:
+        """Send one turn; on failure rotate to the next model, trying each model at most once."""
         message = f"{now_line()}\n{text}"
-        if audio:
-            message = [types.Part.from_bytes(data=audio, mime_type="audio/wav"), message]
         for attempt in range(len(CHAT_MODELS)):
             try:
                 return (self.chat.send_message(message).text or "").strip()
@@ -314,7 +332,28 @@ def record() -> bytes:
     return buf.getvalue()
 
 
-LISTEN_PROMPT = "The attached audio is my spoken request. Answer it."
+def has_speech(wav: bytes) -> bool:
+    """True if the 16-bit WAV holds sustained sound (a word), not silence, steady noise or a click."""
+    with wave.open(io.BytesIO(wav)) as w:
+        frame = int(w.getframerate() * 0.03)
+        samples = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+    frames = samples[: len(samples) // frame * frame].reshape(-1, frame).astype(np.float64)
+    loud = np.sqrt((frames ** 2).mean(axis=1)) > SPEECH_FRAME_RMS
+    return loud.sum() * 0.03 >= MIN_SPEECH_SECONDS
+
+
+TRANSCRIBE_MODELS = list(CHAT_MODELS)  # own copy, so the model that works stays first between calls
+
+
+def transcribe(client: genai.Client, wav: bytes) -> str:
+    """Speech to text with one quick Gemini call. Returns "" when there is no speech."""
+    if not has_speech(wav):  # the model invents words for silence or noise ("00", "dejo aqui")
+        return ""
+    part = types.Part.from_bytes(data=wav, mime_type="audio/wav")
+    prompt = "Transcribe this audio exactly. Output only the spoken words. If there is no speech, output nothing."
+    resp = call_with_fallback(TRANSCRIBE_MODELS, "transcribe", lambda model: client.models.generate_content(
+        model=model, contents=[part, prompt]))
+    return (resp.text or "").strip()
 
 
 # ---------- --nudge ----------
@@ -369,7 +408,12 @@ def main():
             if text:
                 reply = bot.ask(text)
             elif args.listen:
-                reply = bot.ask(LISTEN_PROMPT, audio=record())
+                heard = transcribe(client, record())
+                if not heard:
+                    print("(didn't catch that, try again)")
+                    continue
+                print(f"You (heard): {heard}")
+                reply = bot.ask(heard)
             else:
                 continue
             print(f"Bulbul: {reply}")
